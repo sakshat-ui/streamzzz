@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.audio.InternalAudioSource
@@ -21,12 +22,15 @@ import com.pedro.encoder.input.sources.audio.MicrophoneSource
 import com.pedro.encoder.input.sources.audio.MixAudioSource
 import com.pedro.encoder.input.sources.video.ScreenSource
 import com.pedro.library.generic.GenericStream
+import com.pedro.library.util.BitrateAdapter
+import java.util.Locale
 
 class StreamService : Service(), ConnectChecker {
 
     companion object {
         const val ACTION_START = "com.streamzzz.app.START"
         const val ACTION_STOP = "com.streamzzz.app.STOP"
+        const val ACTION_CHAT = "com.streamzzz.app.CHAT"
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
         const val EXTRA_URL = "url"
@@ -36,6 +40,8 @@ class StreamService : Service(), ConnectChecker {
         const val EXTRA_KBPS = "kbps"
         const val EXTRA_AUDIO = "audio"
         const val EXTRA_ADVANCED = "advanced"
+        const val EXTRA_ADAPTIVE = "adaptive"
+        const val EXTRA_OVERLAY = "overlay"
 
         private const val CHANNEL_ID = "streamzzz_live"
         private const val NOTIF_ID = 1
@@ -54,6 +60,10 @@ class StreamService : Service(), ConnectChecker {
     private var projection: MediaProjection? = null
     private var cpuLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var adapter: BitrateAdapter? = null
+    private var overlay: OverlayController? = null
+    private var overlayEnabled = false
+    @Volatile private var lastStat = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -66,6 +76,7 @@ class StreamService : Service(), ConnectChecker {
                 setStatus("Stopped.")
                 stopSelf()
             }
+            ACTION_CHAT -> openChat()
         }
         return START_NOT_STICKY
     }
@@ -75,10 +86,20 @@ class StreamService : Service(), ConnectChecker {
         super.onDestroy()
     }
 
+    private fun openChat() {
+        val o = overlay
+        if (o != null) {
+            o.openPanel()
+        } else {
+            setStatus("Chat overlay is off. Allow Display over other apps, then tap Go live again.")
+        }
+    }
+
     private fun startLive(i: Intent) {
         if (active) return
         active = true
         live = false
+        overlayEnabled = i.getBooleanExtra(EXTRA_OVERLAY, false)
         goForeground("Starting...")
         setStatus("Starting...")
 
@@ -89,9 +110,10 @@ class StreamService : Service(), ConnectChecker {
         val w = i.getIntExtra(EXTRA_W, 1280)
         val h = i.getIntExtra(EXTRA_H, 720)
         val fps = i.getIntExtra(EXTRA_FPS, 60)
-        val kbps = i.getIntExtra(EXTRA_KBPS, 3500)
+        val kbps = i.getIntExtra(EXTRA_KBPS, 2500)
         val audioMode = i.getStringExtra(EXTRA_AUDIO) ?: "mix"
         val advanced = i.getBooleanExtra(EXTRA_ADVANCED, false)
+        val adaptive = i.getBooleanExtra(EXTRA_ADAPTIVE, true)
 
         if (data == null || url.isBlank()) {
             fail("Screen permission or stream address is missing.")
@@ -138,14 +160,33 @@ class StreamService : Service(), ConnectChecker {
                 return
             }
 
+            adapter = if (adaptive) {
+                BitrateAdapter { b -> stream?.setVideoBitrateOnFly(b) }.apply {
+                    setMaxBitrate(kbps * 1000 + 128_000)
+                }
+            } else {
+                null
+            }
+
             s.startStream(url)
             setStatus("Connecting...")
+
+            if (overlayEnabled && Settings.canDrawOverlays(this)) {
+                overlay = OverlayController(this).also { it.start() }
+            }
         } catch (e: Exception) {
             fail("Could not start: ${e.message ?: "unknown error"}")
         }
     }
 
     private fun stopLive() {
+        try {
+            overlay?.stop()
+        } catch (ignored: Exception) {
+        }
+        overlay = null
+        adapter = null
+
         try {
             stream?.let {
                 if (it.isStreaming) it.stopStream()
@@ -204,19 +245,30 @@ class StreamService : Service(), ConnectChecker {
             Intent(this, StreamService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE
         )
+        val chatIntent = PendingIntent.getService(
+            this, 2,
+            Intent(this, StreamService::class.java).setAction(ACTION_CHAT),
+            PendingIntent.FLAG_IMMUTABLE
+        )
         val openIntent = PendingIntent.getActivity(
             this, 1,
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE
         )
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val b = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Streamzzz")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setContentIntent(openIntent)
             .setOngoing(true)
-            .addAction(android.R.drawable.ic_media_pause, "Stop", stopIntent)
-            .build()
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        if (overlayEnabled) {
+            b.addAction(android.R.drawable.sym_action_chat, "Chat", chatIntent)
+        }
+        b.addAction(android.R.drawable.ic_media_pause, "Stop", stopIntent)
+        return b.build()
     }
 
     private fun acquireLocks(advanced: Boolean) {
@@ -264,7 +316,22 @@ class StreamService : Service(), ConnectChecker {
         main.post { if (active) fail("Connection failed: $reason") }
     }
 
-    override fun onNewBitrate(bitrate: Long) {}
+    override fun onNewBitrate(bitrate: Long) {
+        val s = stream
+        if (s != null) {
+            adapter?.adaptBitrate(bitrate, s.getStreamClient().hasCongestion())
+        }
+        val now = System.currentTimeMillis()
+        if (live && now - lastStat > 5000) {
+            lastStat = now
+            val mbps = bitrate / 1_000_000.0
+            main.post {
+                if (active && live) {
+                    setStatus("LIVE - " + String.format(Locale.US, "%.1f", mbps) + " Mbps")
+                }
+            }
+        }
+    }
 
     override fun onDisconnect() {
         main.post {
