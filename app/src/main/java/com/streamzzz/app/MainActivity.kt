@@ -16,6 +16,8 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -79,6 +81,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var connectedBox: LinearLayout
     private var ready = false
     private var connecting = false
+    private var resumed = false
+    private var pollInFlight = false
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val pollRunnable = Runnable { pollOnce() }
 
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -112,11 +119,24 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         StreamService.listener = { runOnUiThread { render() } }
         render()
+
+        // Coming back from the Google page: check right away if the code was approved.
+        if (!YouTubeApi.isConnected(prefs) && hasPendingCode()) {
+            connecting = true
+            connectBtn.text = "Waiting for Google..."
+            codeView.text = prefs.getString("dc_user", "") ?: ""
+            codeView.visibility = View.VISIBLE
+            handler.removeCallbacks(pollRunnable)
+            handler.post(pollRunnable)
+        }
     }
 
     override fun onPause() {
+        resumed = false
+        handler.removeCallbacks(pollRunnable)
         saveText()
         StreamService.listener = null
         super.onPause()
@@ -328,9 +348,17 @@ class MainActivity : ComponentActivity() {
         statusView.setTextColor(MUTED)
     }
 
-    // ------------------------------------------------------------ actions
+    // ------------------------------------------------------- YouTube sign-in
 
     private fun accountMode() = prefs.getInt("method", 0) == 0
+
+    private fun hasPendingCode() =
+        prefs.getString("dc_code", null) != null &&
+            System.currentTimeMillis() < prefs.getLong("dc_expiry", 0L)
+
+    private fun clearPendingCode() {
+        prefs.edit().remove("dc_code").remove("dc_expiry").remove("dc_user").remove("dc_wait").apply()
+    }
 
     private fun connectYouTube() {
         if (connecting) return
@@ -348,10 +376,16 @@ class MainActivity : ComponentActivity() {
         Thread {
             try {
                 val dc = YouTubeApi.startDeviceFlow(cid)
+                prefs.edit()
+                    .putString("dc_code", dc.deviceCode)
+                    .putString("dc_user", dc.userCode)
+                    .putLong("dc_expiry", System.currentTimeMillis() + dc.expiresSec * 1000L)
+                    .putInt("dc_wait", dc.intervalSec + 1)
+                    .apply()
                 runOnUiThread {
                     codeView.text = dc.userCode
                     codeView.visibility = View.VISIBLE
-                    setStatusText("Enter this code on the Google page. It is already copied.")
+                    setStatusText("Enter this code on the Google page, approve, then come back to this app.")
                     getSystemService(ClipboardManager::class.java)
                         .setPrimaryClip(ClipData.newPlainText("code", dc.userCode))
                     try {
@@ -359,25 +393,59 @@ class MainActivity : ComponentActivity() {
                     } catch (ignored: Exception) {
                     }
                 }
-                val deadline = System.currentTimeMillis() + dc.expiresSec * 1000L
-                val waitMs = (dc.intervalSec + 1) * 1000L
-                while (System.currentTimeMillis() < deadline) {
-                    Thread.sleep(waitMs)
-                    val t = YouTubeApi.pollDeviceToken(cid, secret, dc.deviceCode) ?: continue
-                    YouTubeApi.saveTokens(prefs, t)
-                    val name = try {
-                        YouTubeApi.channelName(t.access)
-                    } catch (e: Exception) {
-                        YouTubeApi.disconnect(prefs)
-                        throw e
-                    }
-                    prefs.edit().putString("yt_channel", name).apply()
-                    runOnUiThread { finishConnect("YouTube connected.") }
-                    return@Thread
-                }
-                throw YouTubeApi.ApiException("The code expired. Tap Connect YouTube again.")
             } catch (e: Exception) {
                 runOnUiThread { finishConnect(e.message ?: "Sign-in failed.") }
+            }
+        }.start()
+    }
+
+    // Asks Google once if the code was approved. Keeps repeating while the app is open.
+    private fun pollOnce() {
+        if (pollInFlight) return
+        if (!hasPendingCode()) {
+            if (connecting) finishConnect("The code expired. Tap Connect YouTube again.")
+            return
+        }
+        pollInFlight = true
+        val cid = prefs.getString("g_id", "") ?: ""
+        val secret = prefs.getString("g_secret", "") ?: ""
+        val device = prefs.getString("dc_code", "") ?: ""
+        val waitMs = prefs.getInt("dc_wait", 6) * 1000L
+
+        Thread {
+            var tokens: YouTubeApi.Tokens? = null
+            var fatal: String? = null
+            try {
+                tokens = YouTubeApi.pollDeviceToken(cid, secret, device)
+            } catch (e: YouTubeApi.ApiException) {
+                fatal = e.message ?: "Sign-in failed."
+            } catch (e: Exception) {
+                // Network hiccup: keep waiting and try again.
+            }
+
+            var channel: String? = null
+            if (tokens != null) {
+                try {
+                    YouTubeApi.saveTokens(prefs, tokens)
+                    channel = YouTubeApi.channelName(tokens.access)
+                    prefs.edit().putString("yt_channel", channel).apply()
+                } catch (e: Exception) {
+                    YouTubeApi.disconnect(prefs)
+                    fatal = e.message ?: "Could not read your YouTube channel."
+                }
+            }
+
+            runOnUiThread {
+                pollInFlight = false
+                if (channel != null) {
+                    clearPendingCode()
+                    finishConnect("YouTube connected as $channel.")
+                } else if (fatal != null) {
+                    clearPendingCode()
+                    finishConnect(fatal)
+                } else if (resumed) {
+                    handler.postDelayed(pollRunnable, waitMs)
+                }
             }
         }.start()
     }
@@ -389,6 +457,8 @@ class MainActivity : ComponentActivity() {
         refreshAccountUi()
         setStatusText(message)
     }
+
+    // ------------------------------------------------------------ go live
 
     private fun onStartClicked() {
         if (StreamService.active) {
