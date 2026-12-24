@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.streamzzz.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.streamzzz.app"
@@ -19,14 +19,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-
-    kotlinOptions {
-        jvmTarget = "17"
-    }
 }
 
 dependencies {
-    implementation("com.github.pedroSG94.RootEncoder:library:2.8.0")
+    implementation("com.github.pedroSG94.RootEncoder:library:2.6.7")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-ktx:1.9.3")
 }
