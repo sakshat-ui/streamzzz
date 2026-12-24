@@ -16,11 +16,11 @@ import android.os.Looper
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.pedro.common.ConnectChecker
+import com.pedro.encoder.input.sources.audio.InternalAudioSource
+import com.pedro.encoder.input.sources.audio.MicrophoneSource
+import com.pedro.encoder.input.sources.audio.MixAudioSource
+import com.pedro.encoder.input.sources.video.ScreenSource
 import com.pedro.library.generic.GenericStream
-import com.pedro.library.util.sources.audio.InternalAudioSource
-import com.pedro.library.util.sources.audio.MicrophoneSource
-import com.pedro.library.util.sources.audio.MixAudioSource
-import com.pedro.library.util.sources.video.ScreenSource
 
 class StreamService : Service(), ConnectChecker {
 
@@ -103,6 +103,10 @@ class StreamService : Service(), ConnectChecker {
 
             val mpm = getSystemService(MediaProjectionManager::class.java)
             val p = mpm.getMediaProjection(code, data)
+            if (p == null) {
+                fail("Screen capture could not start. Please try again.")
+                return
+            }
             projection = p
             p.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
