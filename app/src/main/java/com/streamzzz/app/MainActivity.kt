@@ -1,6 +1,8 @@
 package com.streamzzz.app
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
@@ -11,6 +13,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
@@ -41,25 +44,41 @@ class MainActivity : ComponentActivity() {
     private val MUTED = 0xFF8A93A6.toInt()
     private val ACCENT = 0xFF7C6CFF.toInt()
     private val LIVE_RED = 0xFFFF4D6D.toInt()
+    private val YELLOW = 0xFFFFC933.toInt()
 
     private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
     private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
     // Options
+    private val methodNames = listOf("YouTube account (no stream key)", "Stream key")
     private val qualities = listOf(360, 480, 720, 1080, 1440)
     private val fpsOptions = listOf(30, 60, 90, 120, 144)
     private val orientationNames = listOf("Landscape", "Portrait", "Auto")
     private val audioNames = listOf("Mic + Game audio", "Game audio only", "Mic only")
     private val audioKeys = listOf("mix", "game", "mic")
     private val modeNames = listOf("Normal", "Advanced")
+    private val privacyNames = listOf("Public", "Unlisted", "Private")
+    private val privacyKeys = listOf("public", "unlisted", "private")
 
     private lateinit var prefs: SharedPreferences
     private lateinit var urlInput: EditText
     private lateinit var keyInput: EditText
     private lateinit var bitrateInput: EditText
+    private lateinit var clientIdInput: EditText
+    private lateinit var clientSecretInput: EditText
+    private lateinit var titleInput: EditText
+    private lateinit var descInput: EditText
     private lateinit var statusView: TextView
+    private lateinit var codeView: TextView
+    private lateinit var channelView: TextView
     private lateinit var startBtn: Button
+    private lateinit var connectBtn: Button
+    private lateinit var keyBox: LinearLayout
+    private lateinit var accountBox: LinearLayout
+    private lateinit var setupBox: LinearLayout
+    private lateinit var connectedBox: LinearLayout
     private var ready = false
+    private var connecting = false
 
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -87,6 +106,7 @@ class MainActivity : ComponentActivity() {
         window.navigationBarColor = BG
         applyOrientation(prefs.getInt("orientation", 0))
         setContentView(buildUi())
+        refreshAccountUi()
         window.decorView.post { ready = true }
     }
 
@@ -125,7 +145,12 @@ class MainActivity : ComponentActivity() {
             setPadding(0, dp(2), 0, dp(16))
         })
 
-        // STREAM
+        // GO LIVE (method, stream key box, YouTube account box)
+        val methodBox = spinner(methodNames, prefs.getInt("method", 0)) { pos ->
+            prefs.edit().putInt("method", pos).apply()
+            if (ready) refreshAccountUi()
+        }
+
         urlInput = input(
             "rtmp://a.rtmp.youtube.com/live2",
             prefs.getString("url", "rtmp://a.rtmp.youtube.com/live2") ?: "",
@@ -136,14 +161,73 @@ class MainActivity : ComponentActivity() {
             prefs.getString("key", "") ?: "",
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         )
-        col.addView(
-            card(
-                "STREAM",
-                field("Stream URL", urlInput),
-                field("Stream key", keyInput),
-                hint("In YouTube Studio, open Go live, then Stream, and copy the stream URL and key.")
-            )
+        keyBox = column(
+            field("Stream URL", urlInput),
+            field("Stream key", keyInput),
+            hint("In YouTube Studio, open Go live, then Stream, and copy the stream URL and key.")
         )
+
+        clientIdInput = input(
+            "Google client ID",
+            prefs.getString("g_id", "") ?: "",
+            InputType.TYPE_CLASS_TEXT
+        )
+        clientSecretInput = input(
+            "Google client secret",
+            prefs.getString("g_secret", "") ?: "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        )
+        connectBtn = smallButton("Connect YouTube", ACCENT) { connectYouTube() }
+        codeView = TextView(this).apply {
+            setTextColor(YELLOW)
+            textSize = 24f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, dp(12))
+            visibility = View.GONE
+        }
+        setupBox = column(
+            field("Google client ID", clientIdInput),
+            field("Google client secret", clientSecretInput),
+            hint("Create an OAuth client of type TVs and Limited Input devices in Google Cloud Console and paste its ID and secret here."),
+            connectBtn,
+            codeView
+        )
+
+        channelView = TextView(this).apply {
+            setTextColor(YELLOW)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(2), 0, 0, dp(10))
+        }
+        titleInput = input(
+            "Stream title",
+            prefs.getString("title", "Free Fire Live") ?: "",
+            InputType.TYPE_CLASS_TEXT
+        )
+        descInput = input(
+            "Description",
+            prefs.getString("desc", "") ?: "",
+            InputType.TYPE_CLASS_TEXT
+        )
+        val privacyBox = spinner(privacyNames, prefs.getInt("privacy", 0)) { pos ->
+            prefs.edit().putInt("privacy", pos).apply()
+        }
+        val disconnectBtn = smallButton("Disconnect YouTube", FIELD) {
+            YouTubeApi.disconnect(prefs)
+            refreshAccountUi()
+            setStatusText("YouTube disconnected.")
+        }
+        connectedBox = column(
+            channelView,
+            field("Stream title", titleInput),
+            field("Description", descInput),
+            field("Privacy", privacyBox),
+            disconnectBtn
+        )
+        accountBox = column(setupBox, connectedBox)
+
+        col.addView(card("GO LIVE", field("Go live with", methodBox), keyBox, accountBox))
 
         // VIDEO
         val qualityBox = spinner(qualities.map { "${it}p" }, prefs.getInt("q", 2)) { pos ->
@@ -156,7 +240,8 @@ class MainActivity : ComponentActivity() {
         }
         bitrateInput = input(
             "Bitrate in kbps",
-            prefs.getString("kbps", null) ?: suggestKbps(qualities[prefs.getInt("q", 2)], fpsOptions[prefs.getInt("fps", 1)]).toString(),
+            prefs.getString("kbps", null)
+                ?: suggestKbps(qualities[prefs.getInt("q", 2)], fpsOptions[prefs.getInt("fps", 1)]).toString(),
             InputType.TYPE_CLASS_NUMBER
         )
         val orientationBox = spinner(orientationNames, prefs.getInt("orientation", 0)) { pos ->
@@ -213,9 +298,22 @@ class MainActivity : ComponentActivity() {
         return scroll
     }
 
+    private fun refreshAccountUi() {
+        val account = accountMode()
+        accountBox.visibility = if (account) View.VISIBLE else View.GONE
+        keyBox.visibility = if (account) View.GONE else View.VISIBLE
+        val connected = YouTubeApi.isConnected(prefs)
+        setupBox.visibility = if (connected) View.GONE else View.VISIBLE
+        connectedBox.visibility = if (connected) View.VISIBLE else View.GONE
+        val name = prefs.getString("yt_channel", "") ?: ""
+        channelView.text = if (name.isEmpty()) "YouTube connected" else "Connected as $name"
+    }
+
     private fun render() {
-        statusView.text = StreamService.statusText
-        statusView.setTextColor(if (StreamService.live) LIVE_RED else MUTED)
+        if (StreamService.active || StreamService.statusText != "Ready") {
+            statusView.text = StreamService.statusText
+            statusView.setTextColor(if (StreamService.live) LIVE_RED else MUTED)
+        }
         if (StreamService.active) {
             startBtn.text = "Stop stream"
             startBtn.background = rounded(LIVE_RED, 16)
@@ -232,21 +330,94 @@ class MainActivity : ComponentActivity() {
 
     // ------------------------------------------------------------ actions
 
+    private fun accountMode() = prefs.getInt("method", 0) == 0
+
+    private fun connectYouTube() {
+        if (connecting) return
+        val cid = clientIdInput.text.toString().trim()
+        val secret = clientSecretInput.text.toString().trim()
+        if (cid.isEmpty() || secret.isEmpty()) {
+            setStatusText("Paste your Google client ID and client secret first.")
+            return
+        }
+        saveText()
+        connecting = true
+        connectBtn.text = "Waiting for Google..."
+        setStatusText("Contacting Google...")
+
+        Thread {
+            try {
+                val dc = YouTubeApi.startDeviceFlow(cid)
+                runOnUiThread {
+                    codeView.text = dc.userCode
+                    codeView.visibility = View.VISIBLE
+                    setStatusText("Enter this code on the Google page. It is already copied.")
+                    getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("code", dc.userCode))
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(dc.url)))
+                    } catch (ignored: Exception) {
+                    }
+                }
+                val deadline = System.currentTimeMillis() + dc.expiresSec * 1000L
+                val waitMs = (dc.intervalSec + 1) * 1000L
+                while (System.currentTimeMillis() < deadline) {
+                    Thread.sleep(waitMs)
+                    val t = YouTubeApi.pollDeviceToken(cid, secret, dc.deviceCode) ?: continue
+                    YouTubeApi.saveTokens(prefs, t)
+                    val name = try {
+                        YouTubeApi.channelName(t.access)
+                    } catch (e: Exception) {
+                        YouTubeApi.disconnect(prefs)
+                        throw e
+                    }
+                    prefs.edit().putString("yt_channel", name).apply()
+                    runOnUiThread { finishConnect("YouTube connected.") }
+                    return@Thread
+                }
+                throw YouTubeApi.ApiException("The code expired. Tap Connect YouTube again.")
+            } catch (e: Exception) {
+                runOnUiThread { finishConnect(e.message ?: "Sign-in failed.") }
+            }
+        }.start()
+    }
+
+    private fun finishConnect(message: String) {
+        connecting = false
+        connectBtn.text = "Connect YouTube"
+        codeView.visibility = View.GONE
+        refreshAccountUi()
+        setStatusText(message)
+    }
+
     private fun onStartClicked() {
         if (StreamService.active) {
             startService(Intent(this, StreamService::class.java).setAction(StreamService.ACTION_STOP))
             return
         }
-        val url = urlInput.text.toString().trim()
-        val key = keyInput.text.toString().trim()
-        val kbps = bitrateInput.text.toString().trim().toIntOrNull()
-        if (url.isEmpty() || key.isEmpty()) {
-            setStatusText("Enter the stream URL and the stream key first.")
+        if (connecting) {
+            setStatusText("Finish the YouTube sign-in first.")
             return
         }
+        val kbps = bitrateInput.text.toString().trim().toIntOrNull()
         if (kbps == null || kbps < 300) {
             setStatusText("Bitrate must be at least 300 kbps.")
             return
+        }
+        if (accountMode()) {
+            if (!YouTubeApi.isConnected(prefs)) {
+                setStatusText("Connect your YouTube account first.")
+                return
+            }
+            if (titleInput.text.toString().isBlank()) {
+                setStatusText("Enter a title for your live stream.")
+                return
+            }
+        } else {
+            if (urlInput.text.toString().isBlank() || keyInput.text.toString().isBlank()) {
+                setStatusText("Enter the stream URL and the stream key first.")
+                return
+            }
         }
         saveText()
 
@@ -267,18 +438,43 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchService(code: Int, data: Intent) {
+        if (!accountMode()) {
+            val base = urlInput.text.toString().trim().trimEnd('/')
+            val key = keyInput.text.toString().trim()
+            startServiceWith(code, data, "$base/$key")
+            return
+        }
+
+        setStatusText("Creating your live stream on YouTube...")
+        val title = titleInput.text.toString().trim().take(100)
+        val desc = descInput.text.toString().trim()
+        val privacy = privacyKeys[prefs.getInt("privacy", 0)]
+        Thread {
+            try {
+                val token = YouTubeApi.validAccessToken(prefs)
+                val info = YouTubeApi.createLive(token, title, desc, privacy)
+                prefs.edit()
+                    .putString("last_chat_id", info.liveChatId)
+                    .putString("last_broadcast", info.broadcastId)
+                    .apply()
+                runOnUiThread { startServiceWith(code, data, info.rtmpUrl) }
+            } catch (e: Exception) {
+                runOnUiThread { setStatusText(e.message ?: "Could not create the live stream.") }
+            }
+        }.start()
+    }
+
+    private fun startServiceWith(code: Int, data: Intent, url: String) {
         val q = qualities[prefs.getInt("q", 2)]
         val fps = fpsOptions[prefs.getInt("fps", 1)]
         val (w, h) = streamSize(q, prefs.getInt("orientation", 0))
-        val base = urlInput.text.toString().trim().trimEnd('/')
-        val key = keyInput.text.toString().trim()
         val kbps = bitrateInput.text.toString().trim().toIntOrNull() ?: suggestKbps(q, fps)
 
         val i = Intent(this, StreamService::class.java)
             .setAction(StreamService.ACTION_START)
             .putExtra(StreamService.EXTRA_CODE, code)
             .putExtra(StreamService.EXTRA_DATA, data)
-            .putExtra(StreamService.EXTRA_URL, "$base/$key")
+            .putExtra(StreamService.EXTRA_URL, url)
             .putExtra(StreamService.EXTRA_W, w)
             .putExtra(StreamService.EXTRA_H, h)
             .putExtra(StreamService.EXTRA_FPS, fps)
@@ -300,6 +496,10 @@ class MainActivity : ComponentActivity() {
             .putString("url", urlInput.text.toString().trim())
             .putString("key", keyInput.text.toString().trim())
             .putString("kbps", bitrateInput.text.toString().trim())
+            .putString("g_id", clientIdInput.text.toString().trim())
+            .putString("g_secret", clientSecretInput.text.toString().trim())
+            .putString("title", titleInput.text.toString())
+            .putString("desc", descInput.text.toString())
             .apply()
     }
 
@@ -351,6 +551,11 @@ class MainActivity : ComponentActivity() {
         cornerRadius = dp(radiusDp).toFloat()
     }
 
+    private fun column(vararg views: View) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        views.forEach { addView(it) }
+    }
+
     private fun card(title: String, vararg views: View): LinearLayout {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -390,6 +595,17 @@ class MainActivity : ComponentActivity() {
         setTextColor(MUTED)
         textSize = 11f
         setPadding(dp(2), 0, 0, dp(10))
+    }
+
+    private fun smallButton(text: String, color: Int, onClick: () -> Unit) = Button(this).apply {
+        this.text = text
+        isAllCaps = false
+        textSize = 14f
+        setTextColor(Color.WHITE)
+        background = rounded(color, 12)
+        setPadding(0, dp(10), 0, dp(10))
+        layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }
+        setOnClickListener { onClick() }
     }
 
     private fun input(hint: String, value: String, type: Int) = EditText(this).apply {
