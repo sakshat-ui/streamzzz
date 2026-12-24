@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -34,6 +35,7 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
@@ -55,10 +57,12 @@ class MainActivity : ComponentActivity() {
     private val methodNames = listOf("YouTube account (no stream key)", "Stream key")
     private val qualities = listOf(360, 480, 720, 1080, 1440)
     private val fpsOptions = listOf(30, 60, 90, 120, 144)
+    private val bitrateModes = listOf("Auto (recommended)", "Custom")
     private val orientationNames = listOf("Landscape", "Portrait", "Auto")
     private val audioNames = listOf("Mic + Game audio", "Game audio only", "Mic only")
     private val audioKeys = listOf("mix", "game", "mic")
     private val modeNames = listOf("Normal", "Advanced")
+    private val overlayNames = listOf("On", "Off")
     private val privacyNames = listOf("Public", "Unlisted", "Private")
     private val privacyKeys = listOf("public", "unlisted", "private")
 
@@ -79,6 +83,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var accountBox: LinearLayout
     private lateinit var setupBox: LinearLayout
     private lateinit var connectedBox: LinearLayout
+    private lateinit var customBitrateBox: LinearLayout
     private var ready = false
     private var connecting = false
     private var resumed = false
@@ -90,7 +95,7 @@ class MainActivity : ComponentActivity() {
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
             if (result[Manifest.permission.RECORD_AUDIO] == true || hasMic()) {
-                askScreenCapture()
+                afterPermissions()
             } else {
                 setStatusText("Microphone permission is needed to stream audio.")
             }
@@ -114,6 +119,7 @@ class MainActivity : ComponentActivity() {
         applyOrientation(prefs.getInt("orientation", 0))
         setContentView(buildUi())
         refreshAccountUi()
+        updateBitrateUi()
         window.decorView.post { ready = true }
     }
 
@@ -252,18 +258,21 @@ class MainActivity : ComponentActivity() {
         // VIDEO
         val qualityBox = spinner(qualities.map { "${it}p" }, prefs.getInt("q", 2)) { pos ->
             prefs.edit().putInt("q", pos).apply()
-            if (ready) autoBitrate()
         }
         val fpsBox = spinner(fpsOptions.map { "$it fps" }, prefs.getInt("fps", 1)) { pos ->
             prefs.edit().putInt("fps", pos).apply()
-            if (ready) autoBitrate()
+        }
+        val bitrateModeBox = spinner(bitrateModes, prefs.getInt("bmode", 0)) { pos ->
+            prefs.edit().putInt("bmode", pos).apply()
+            if (ready) updateBitrateUi()
         }
         bitrateInput = input(
             "Bitrate in kbps",
             prefs.getString("kbps", null)
-                ?: suggestKbps(qualities[prefs.getInt("q", 2)], fpsOptions[prefs.getInt("fps", 1)]).toString(),
+                ?: autoKbps(qualities[prefs.getInt("q", 2)], fpsOptions[prefs.getInt("fps", 1)]).toString(),
             InputType.TYPE_CLASS_NUMBER
         )
+        customBitrateBox = field("Custom bitrate (kbps)", bitrateInput)
         val orientationBox = spinner(orientationNames, prefs.getInt("orientation", 0)) { pos ->
             prefs.edit().putInt("orientation", pos).apply()
             if (ready) applyOrientation(pos)
@@ -274,7 +283,9 @@ class MainActivity : ComponentActivity() {
                 field("Quality", qualityBox),
                 field("Frame rate", fpsBox),
                 hint("YouTube usually plays live streams at up to 60 fps. Your real fps is also limited by your screen refresh rate."),
-                field("Bitrate (kbps)", bitrateInput),
+                field("Bitrate", bitrateModeBox),
+                customBitrateBox,
+                hint("Auto picks a safe bitrate and lowers it by itself if your internet gets slow."),
                 field("Screen orientation", orientationBox)
             )
         )
@@ -285,15 +296,20 @@ class MainActivity : ComponentActivity() {
         }
         col.addView(card("AUDIO", field("Audio source", audioBox)))
 
-        // MODE
+        // MODE + OVERLAY
         val modeBox = spinner(modeNames, prefs.getInt("mode", 0)) { pos ->
             prefs.edit().putInt("mode", pos).apply()
+        }
+        val overlayBox = spinner(overlayNames, prefs.getInt("overlay", 0)) { pos ->
+            prefs.edit().putInt("overlay", pos).apply()
         }
         col.addView(
             card(
                 "MODE",
                 field("Performance mode", modeBox),
-                hint("Advanced keeps the CPU and Wi-Fi at full speed. It can make the phone warm.")
+                hint("Advanced keeps the CPU and Wi-Fi at full speed. It can make the phone warm."),
+                field("Chat overlay", overlayBox),
+                hint("Shows a small chat button over your game. It needs the Display over other apps permission.")
             )
         )
 
@@ -329,6 +345,10 @@ class MainActivity : ComponentActivity() {
         channelView.text = if (name.isEmpty()) "YouTube connected" else "Connected as $name"
     }
 
+    private fun updateBitrateUi() {
+        customBitrateBox.visibility = if (autoBitrate()) View.GONE else View.VISIBLE
+    }
+
     private fun render() {
         if (StreamService.active || StreamService.statusText != "Ready") {
             statusView.text = StreamService.statusText
@@ -351,6 +371,8 @@ class MainActivity : ComponentActivity() {
     // ------------------------------------------------------- YouTube sign-in
 
     private fun accountMode() = prefs.getInt("method", 0) == 0
+    private fun autoBitrate() = prefs.getInt("bmode", 0) == 0
+    private fun overlayOn() = prefs.getInt("overlay", 0) == 0
 
     private fun hasPendingCode() =
         prefs.getString("dc_code", null) != null &&
@@ -469,10 +491,12 @@ class MainActivity : ComponentActivity() {
             setStatusText("Finish the YouTube sign-in first.")
             return
         }
-        val kbps = bitrateInput.text.toString().trim().toIntOrNull()
-        if (kbps == null || kbps < 300) {
-            setStatusText("Bitrate must be at least 300 kbps.")
-            return
+        if (!autoBitrate()) {
+            val kbps = bitrateInput.text.toString().trim().toIntOrNull()
+            if (kbps == null || kbps < 300) {
+                setStatusText("Custom bitrate must be at least 300 kbps.")
+                return
+            }
         }
         if (accountMode()) {
             if (!YouTubeApi.isConnected(prefs)) {
@@ -494,7 +518,26 @@ class MainActivity : ComponentActivity() {
         val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
         val missing = needed.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) askScreenCapture() else permLauncher.launch(missing.toTypedArray())
+        if (missing.isEmpty()) afterPermissions() else permLauncher.launch(missing.toTypedArray())
+    }
+
+    private fun afterPermissions() {
+        if (!NotificationManagerCompat.from(this).areNotificationsEnabled()) {
+            setStatusText("Turn on notifications for Streamzzz so you can control the stream from the notification, then tap Go live again.")
+            startActivity(
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            )
+            return
+        }
+        if (overlayOn() && !Settings.canDrawOverlays(this)) {
+            setStatusText("Allow Display over other apps for Streamzzz, then tap Go live again.")
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            )
+            return
+        }
+        askScreenCapture()
     }
 
     private fun askScreenCapture() {
@@ -509,6 +552,7 @@ class MainActivity : ComponentActivity() {
 
     private fun launchService(code: Int, data: Intent) {
         if (!accountMode()) {
+            prefs.edit().remove("last_chat_id").apply()
             val base = urlInput.text.toString().trim().trimEnd('/')
             val key = keyInput.text.toString().trim()
             startServiceWith(code, data, "$base/$key")
@@ -538,7 +582,12 @@ class MainActivity : ComponentActivity() {
         val q = qualities[prefs.getInt("q", 2)]
         val fps = fpsOptions[prefs.getInt("fps", 1)]
         val (w, h) = streamSize(q, prefs.getInt("orientation", 0))
-        val kbps = bitrateInput.text.toString().trim().toIntOrNull() ?: suggestKbps(q, fps)
+        val auto = autoBitrate()
+        val kbps = if (auto) {
+            autoKbps(q, fps)
+        } else {
+            bitrateInput.text.toString().trim().toIntOrNull() ?: autoKbps(q, fps)
+        }
 
         val i = Intent(this, StreamService::class.java)
             .setAction(StreamService.ACTION_START)
@@ -549,6 +598,8 @@ class MainActivity : ComponentActivity() {
             .putExtra(StreamService.EXTRA_H, h)
             .putExtra(StreamService.EXTRA_FPS, fps)
             .putExtra(StreamService.EXTRA_KBPS, kbps)
+            .putExtra(StreamService.EXTRA_ADAPTIVE, auto)
+            .putExtra(StreamService.EXTRA_OVERLAY, overlayOn())
             .putExtra(StreamService.EXTRA_AUDIO, audioKeys[prefs.getInt("audio", 0)])
             .putExtra(StreamService.EXTRA_ADVANCED, prefs.getInt("mode", 0) == 1)
         ContextCompat.startForegroundService(this, i)
@@ -573,21 +624,21 @@ class MainActivity : ComponentActivity() {
             .apply()
     }
 
-    private fun autoBitrate() {
-        val q = qualities[prefs.getInt("q", 2)]
-        val fps = fpsOptions[prefs.getInt("fps", 1)]
-        bitrateInput.setText(suggestKbps(q, fps).toString())
-    }
-
-    private fun suggestKbps(q: Int, fps: Int): Int {
+    // Safe starting bitrate. The stream lowers it by itself if the internet is slow.
+    private fun autoKbps(q: Int, fps: Int): Int {
         val base = when (q) {
-            360 -> 800
-            480 -> 1500
-            720 -> 3500
-            1080 -> 6000
-            else -> 12000
+            360 -> 700
+            480 -> 1000
+            720 -> 2200
+            1080 -> 4000
+            else -> 7000
         }
-        return if (fps > 30) base * 3 / 2 else base
+        val mult = when {
+            fps <= 30 -> 1.0
+            fps <= 60 -> 1.35
+            else -> 1.6
+        }
+        return (Math.round(base * mult / 100.0) * 100).toInt()
     }
 
     private fun applyOrientation(idx: Int) {
