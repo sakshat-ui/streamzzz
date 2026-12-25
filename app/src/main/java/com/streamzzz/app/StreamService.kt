@@ -15,6 +15,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.pedro.common.ConnectChecker
 import com.pedro.encoder.input.sources.audio.InternalAudioSource
@@ -42,6 +43,9 @@ class StreamService : Service(), ConnectChecker {
         const val EXTRA_ADVANCED = "advanced"
         const val EXTRA_ADAPTIVE = "adaptive"
         const val EXTRA_OVERLAY = "overlay"
+        const val EXTRA_VOICE = "voice"
+        const val EXTRA_MIC_VOL = "micvol"
+        const val EXTRA_GAME_VOL = "gamevol"
 
         private const val CHANNEL_ID = "streamzzz_live"
         private const val NOTIF_ID = 1
@@ -62,6 +66,7 @@ class StreamService : Service(), ConnectChecker {
     private var wifiLock: WifiManager.WifiLock? = null
     private var adapter: BitrateAdapter? = null
     private var overlay: OverlayController? = null
+    private var audioHook: AudioHook? = null
     private var overlayEnabled = false
     @Volatile private var lastStat = 0L
 
@@ -115,6 +120,11 @@ class StreamService : Service(), ConnectChecker {
         val advanced = i.getBooleanExtra(EXTRA_ADVANCED, false)
         val adaptive = i.getBooleanExtra(EXTRA_ADAPTIVE, true)
 
+        VoiceState.preset = i.getIntExtra(EXTRA_VOICE, 0)
+        VoiceState.micGain = i.getIntExtra(EXTRA_MIC_VOL, 100) / 100f
+        VoiceState.gameGain = i.getIntExtra(EXTRA_GAME_VOL, 100) / 100f
+        VoiceState.hookActive = false
+
         if (data == null || url.isBlank()) {
             fail("Screen permission or stream address is missing.")
             return
@@ -142,11 +152,9 @@ class StreamService : Service(), ConnectChecker {
                 }
             }, main)
 
-            val audio = when (audioMode) {
-                "mic" -> MicrophoneSource()
-                "game" -> InternalAudioSource(p)
-                else -> MixAudioSource(p)
-            }
+            // The library records the mic (or the game sound). Our audio engine then
+            // changes the voice, sets the volumes and mixes in the game sound.
+            val audio = if (audioMode == "game") InternalAudioSource(p) else MicrophoneSource()
 
             val s = GenericStream(applicationContext, this, ScreenSource(applicationContext, p), audio)
             stream = s
@@ -171,12 +179,54 @@ class StreamService : Service(), ConnectChecker {
             s.startStream(url)
             setStatus("Connecting...")
 
+            main.postDelayed({ installAudioHook(audio, p, audioMode, 0) }, 700)
+
             if (overlayEnabled && Settings.canDrawOverlays(this)) {
                 overlay = OverlayController(this, AudioTuner { audio }).also { it.start() }
             }
         } catch (e: Exception) {
             fail("Could not start: ${e.message ?: "unknown error"}")
         }
+    }
+
+    private fun installAudioHook(source: Any, p: MediaProjection, mode: String, attempt: Int) {
+        if (!active || stream == null) return
+        val hook = AudioHook(mode, if (mode == "mix") GameCapture(p, 48000) else null)
+        if (hook.install(source)) {
+            audioHook = hook
+            VoiceState.hookActive = true
+            main.postDelayed({ verifyAudioHook(p, mode) }, 3000)
+        } else {
+            hook.release()
+            if (attempt < 4) {
+                main.postDelayed({ installAudioHook(source, p, mode, attempt + 1) }, 700)
+            } else {
+                useStockAudio(p, mode)
+            }
+        }
+    }
+
+    private fun verifyAudioHook(p: MediaProjection, mode: String) {
+        val hook = audioHook ?: return
+        if (active && hook.frames == 0L) useStockAudio(p, mode)
+    }
+
+    // Our audio engine could not attach. Go back to the library's normal audio.
+    private fun useStockAudio(p: MediaProjection, mode: String) {
+        audioHook?.release()
+        audioHook = null
+        VoiceState.hookActive = false
+        if (mode == "mix") {
+            try {
+                stream?.changeAudioSource(MixAudioSource(p))
+            } catch (ignored: Exception) {
+            }
+        }
+        Toast.makeText(
+            this,
+            "Voice changer is not supported on this build. Using normal audio.",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     private fun stopLive() {
@@ -186,6 +236,13 @@ class StreamService : Service(), ConnectChecker {
         }
         overlay = null
         adapter = null
+
+        try {
+            audioHook?.release()
+        } catch (ignored: Exception) {
+        }
+        audioHook = null
+        VoiceState.hookActive = false
 
         try {
             stream?.let {
