@@ -1,12 +1,13 @@
 package com.streamzzz.app
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.SharedPreferences
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
@@ -20,19 +21,21 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.text.InputType
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Spinner
+import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationManagerCompat
@@ -41,14 +44,15 @@ import androidx.core.content.ContextCompat
 class MainActivity : ComponentActivity() {
 
     // Colours
-    private val BG = 0xFF0E1117.toInt()
-    private val CARD = 0xFF181C25.toInt()
-    private val FIELD = 0xFF222836.toInt()
-    private val TEXT = 0xFFE8EAF0.toInt()
-    private val MUTED = 0xFF8A93A6.toInt()
-    private val ACCENT = 0xFF7C6CFF.toInt()
-    private val LIVE_RED = 0xFFFF4D6D.toInt()
-    private val YELLOW = 0xFFFFC933.toInt()
+    private val BG = 0xFF0B0A0F.toInt()
+    private val CARD = 0xFF16131C.toInt()
+    private val DIV = 0xFF272230.toInt()
+    private val TEXT = 0xFFF1EBF4.toInt()
+    private val MUTED = 0xFF9A90A5.toInt()
+    private val ACCENT = 0xFFFF4FA3.toInt()
+    private val ACCENT2 = 0xFFFF86C2.toInt()
+    private val LIVE = 0xFFFF3B6B.toInt()
+    private val AMBER = 0xFFFFC933.toInt()
 
     private val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
     private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
@@ -57,34 +61,22 @@ class MainActivity : ComponentActivity() {
     private val methodNames = listOf("YouTube account (no stream key)", "Stream key")
     private val qualities = listOf(360, 480, 720, 1080, 1440)
     private val fpsOptions = listOf(30, 60, 90, 120, 144)
-    private val bitrateModes = listOf("Auto (recommended)", "Custom")
     private val orientationNames = listOf("Landscape", "Portrait", "Auto")
     private val audioNames = listOf("Mic + Game audio", "Game audio only", "Mic only")
     private val audioKeys = listOf("mix", "game", "mic")
+    private val voiceNames = listOf("Original", "Deep", "Low", "High", "Chipmunk", "Robot")
     private val modeNames = listOf("Normal", "Advanced")
-    private val overlayNames = listOf("On", "Off")
     private val privacyNames = listOf("Public", "Unlisted", "Private")
     private val privacyKeys = listOf("public", "unlisted", "private")
+    private val defaultUrl = "rtmp://a.rtmp.youtube.com/live2"
 
     private lateinit var prefs: SharedPreferences
-    private lateinit var urlInput: EditText
-    private lateinit var keyInput: EditText
-    private lateinit var bitrateInput: EditText
-    private lateinit var clientIdInput: EditText
-    private lateinit var clientSecretInput: EditText
-    private lateinit var titleInput: EditText
-    private lateinit var descInput: EditText
-    private lateinit var statusView: TextView
-    private lateinit var codeView: TextView
-    private lateinit var channelView: TextView
-    private lateinit var startBtn: Button
-    private lateinit var connectBtn: Button
-    private lateinit var keyBox: LinearLayout
-    private lateinit var accountBox: LinearLayout
-    private lateinit var setupBox: LinearLayout
-    private lateinit var connectedBox: LinearLayout
-    private lateinit var customBitrateBox: LinearLayout
-    private var ready = false
+    private lateinit var scroll: ScrollView
+    private lateinit var content: LinearLayout
+    private lateinit var statusLine: TextView
+    private lateinit var goBtn: Button
+    private lateinit var chipText: TextView
+    private lateinit var chipDot: View
     private var connecting = false
     private var resumed = false
     private var pollInFlight = false
@@ -116,11 +108,8 @@ class MainActivity : ComponentActivity() {
         prefs = getSharedPreferences("streamzzz", MODE_PRIVATE)
         window.statusBarColor = BG
         window.navigationBarColor = BG
-        applyOrientation(prefs.getInt("orientation", 0))
-        setContentView(buildUi())
-        refreshAccountUi()
-        updateBitrateUi()
-        window.decorView.post { ready = true }
+        setContentView(buildRoot())
+        rebuild()
     }
 
     override fun onResume() {
@@ -130,11 +119,9 @@ class MainActivity : ComponentActivity() {
         render()
 
         // Coming back from the Google page: check right away if the code was approved.
-        if (!YouTubeApi.isConnected(prefs) && hasPendingCode()) {
+        if (!YouTubeApi.isConnected(prefs) && hasPendingCode() && !pollInFlight) {
             connecting = true
-            connectBtn.text = "Waiting for Google..."
-            codeView.text = prefs.getString("dc_user", "") ?: ""
-            codeView.visibility = View.VISIBLE
+            rebuild()
             handler.removeCallbacks(pollRunnable)
             handler.post(pollRunnable)
         }
@@ -143,229 +130,287 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         resumed = false
         handler.removeCallbacks(pollRunnable)
-        saveText()
         StreamService.listener = null
         super.onPause()
     }
 
-    // ---------------------------------------------------------------- UI
+    // ---------------------------------------------------------------- layout
 
-    private fun buildUi(): View {
-        val scroll = ScrollView(this).apply { setBackgroundColor(BG) }
-        val col = LinearLayout(this).apply {
+    private fun buildRoot(): View {
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(20), dp(16), dp(28))
+            setBackgroundColor(BG)
         }
-        scroll.addView(col, ViewGroup.LayoutParams(MATCH, WRAP))
 
-        col.addView(TextView(this).apply {
-            text = "Streamzzz"
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(8))
+        }
+        header.addView(
+            TextView(this).apply {
+                text = "\u25B6\uFE0E"
+                setTextColor(Color.BLACK)
+                textSize = 16f
+                gravity = Gravity.CENTER
+                background = rounded(Color.WHITE, 10)
+            },
+            LinearLayout.LayoutParams(dp(36), dp(36))
+        )
+        header.addView(
+            TextView(this).apply {
+                text = "Streamzzz"
+                setTextColor(TEXT)
+                textSize = 26f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(12), 0, 0, 0)
+            },
+            LinearLayout.LayoutParams(0, WRAP, 1f)
+        )
+        chipDot = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(MUTED)
+            }
+        }
+        chipText = TextView(this).apply {
             setTextColor(TEXT)
-            textSize = 28f
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        col.addView(TextView(this).apply {
-            text = "Lag-free Free Fire live streaming"
+            textSize = 13f
+            setPadding(dp(8), 0, 0, 0)
+        }
+        val chip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rounded(0xFF1D1824.toInt(), 16)
+            setPadding(dp(12), dp(7), dp(14), dp(7))
+        }
+        chip.addView(chipDot, LinearLayout.LayoutParams(dp(8), dp(8)))
+        chip.addView(chipText)
+        header.addView(chip)
+        root.addView(header)
+
+        scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(0), dp(16), dp(20))
+        }
+        scroll.addView(content, ViewGroup.LayoutParams(MATCH, WRAP))
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(BG)
+            setPadding(dp(16), dp(8), dp(16), dp(14))
+        }
+        statusLine = TextView(this).apply {
             setTextColor(MUTED)
             textSize = 13f
-            setPadding(0, dp(2), 0, dp(16))
-        })
-
-        // GO LIVE (method, stream key box, YouTube account box)
-        val methodBox = spinner(methodNames, prefs.getInt("method", 0)) { pos ->
-            prefs.edit().putInt("method", pos).apply()
-            if (ready) refreshAccountUi()
-        }
-
-        urlInput = input(
-            "rtmp://a.rtmp.youtube.com/live2",
-            prefs.getString("url", "rtmp://a.rtmp.youtube.com/live2") ?: "",
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-        )
-        keyInput = input(
-            "Stream key",
-            prefs.getString("key", "") ?: "",
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        )
-        keyBox = column(
-            field("Stream URL", urlInput),
-            field("Stream key", keyInput),
-            hint("In YouTube Studio, open Go live, then Stream, and copy the stream URL and key.")
-        )
-
-        clientIdInput = input(
-            "Google client ID",
-            prefs.getString("g_id", "") ?: "",
-            InputType.TYPE_CLASS_TEXT
-        )
-        clientSecretInput = input(
-            "Google client secret",
-            prefs.getString("g_secret", "") ?: "",
-            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        )
-        connectBtn = smallButton("Connect YouTube", ACCENT) { connectYouTube() }
-        codeView = TextView(this).apply {
-            setTextColor(YELLOW)
-            textSize = 24f
-            typeface = Typeface.MONOSPACE
             gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, dp(12))
-            visibility = View.GONE
+            setPadding(0, 0, 0, dp(8))
         }
-        setupBox = column(
-            field("Google client ID", clientIdInput),
-            field("Google client secret", clientSecretInput),
-            hint("Create an OAuth client of type TVs and Limited Input devices in Google Cloud Console and paste its ID and secret here."),
-            connectBtn,
-            codeView
-        )
-
-        channelView = TextView(this).apply {
-            setTextColor(YELLOW)
-            textSize = 14f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(2), 0, 0, dp(10))
-        }
-        titleInput = input(
-            "Stream title",
-            prefs.getString("title", "Free Fire Live") ?: "",
-            InputType.TYPE_CLASS_TEXT
-        )
-        descInput = input(
-            "Description",
-            prefs.getString("desc", "") ?: "",
-            InputType.TYPE_CLASS_TEXT
-        )
-        val privacyBox = spinner(privacyNames, prefs.getInt("privacy", 0)) { pos ->
-            prefs.edit().putInt("privacy", pos).apply()
-        }
-        val disconnectBtn = smallButton("Disconnect YouTube", FIELD) {
-            YouTubeApi.disconnect(prefs)
-            refreshAccountUi()
-            setStatusText("YouTube disconnected.")
-        }
-        connectedBox = column(
-            channelView,
-            field("Stream title", titleInput),
-            field("Description", descInput),
-            field("Privacy", privacyBox),
-            disconnectBtn
-        )
-        accountBox = column(setupBox, connectedBox)
-
-        col.addView(card("GO LIVE", field("Go live with", methodBox), keyBox, accountBox))
-
-        // VIDEO
-        val qualityBox = spinner(qualities.map { "${it}p" }, prefs.getInt("q", 2)) { pos ->
-            prefs.edit().putInt("q", pos).apply()
-        }
-        val fpsBox = spinner(fpsOptions.map { "$it fps" }, prefs.getInt("fps", 1)) { pos ->
-            prefs.edit().putInt("fps", pos).apply()
-        }
-        val bitrateModeBox = spinner(bitrateModes, prefs.getInt("bmode", 0)) { pos ->
-            prefs.edit().putInt("bmode", pos).apply()
-            if (ready) updateBitrateUi()
-        }
-        bitrateInput = input(
-            "Bitrate in kbps",
-            prefs.getString("kbps", null)
-                ?: autoKbps(qualities[prefs.getInt("q", 2)], fpsOptions[prefs.getInt("fps", 1)]).toString(),
-            InputType.TYPE_CLASS_NUMBER
-        )
-        customBitrateBox = field("Custom bitrate (kbps)", bitrateInput)
-        val orientationBox = spinner(orientationNames, prefs.getInt("orientation", 0)) { pos ->
-            prefs.edit().putInt("orientation", pos).apply()
-            if (ready) applyOrientation(pos)
-        }
-        col.addView(
-            card(
-                "VIDEO",
-                field("Quality", qualityBox),
-                field("Frame rate", fpsBox),
-                hint("YouTube usually plays live streams at up to 60 fps. Your real fps is also limited by your screen refresh rate."),
-                field("Bitrate", bitrateModeBox),
-                customBitrateBox,
-                hint("Auto picks a safe bitrate and lowers it by itself if your internet gets slow."),
-                field("Screen orientation", orientationBox)
-            )
-        )
-
-        // AUDIO
-        val audioBox = spinner(audioNames, prefs.getInt("audio", 0)) { pos ->
-            prefs.edit().putInt("audio", pos).apply()
-        }
-        col.addView(card("AUDIO", field("Audio source", audioBox)))
-
-        // MODE + OVERLAY
-        val modeBox = spinner(modeNames, prefs.getInt("mode", 0)) { pos ->
-            prefs.edit().putInt("mode", pos).apply()
-        }
-        val overlayBox = spinner(overlayNames, prefs.getInt("overlay", 0)) { pos ->
-            prefs.edit().putInt("overlay", pos).apply()
-        }
-        col.addView(
-            card(
-                "MODE",
-                field("Performance mode", modeBox),
-                hint("Advanced keeps the CPU and Wi-Fi at full speed. It can make the phone warm."),
-                field("Chat overlay", overlayBox),
-                hint("Shows a small chat button over your game. It needs the Display over other apps permission.")
-            )
-        )
-
-        // STATUS + BUTTON
-        statusView = TextView(this).apply {
-            setTextColor(MUTED)
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setPadding(0, dp(6), 0, dp(12))
-        }
-        startBtn = Button(this).apply {
+        goBtn = Button(this).apply {
             isAllCaps = false
-            textSize = 16f
+            textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-            setPadding(0, dp(14), 0, dp(14))
+            stateListAnimator = null
             setOnClickListener { onStartClicked() }
         }
-        col.addView(statusView, LinearLayout.LayoutParams(MATCH, WRAP))
-        col.addView(startBtn, LinearLayout.LayoutParams(MATCH, WRAP))
-
-        return scroll
+        bar.addView(statusLine, LinearLayout.LayoutParams(MATCH, WRAP))
+        bar.addView(goBtn, LinearLayout.LayoutParams(MATCH, dp(56)))
+        root.addView(bar)
+        return root
     }
 
-    private fun refreshAccountUi() {
+    private fun rebuild() {
+        val y = scroll.scrollY
+        content.removeAllViews()
+        buildContent()
+        scroll.post { scroll.scrollTo(0, y) }
+        render()
+    }
+
+    private fun buildContent() {
         val account = accountMode()
-        accountBox.visibility = if (account) View.VISIBLE else View.GONE
-        keyBox.visibility = if (account) View.GONE else View.VISIBLE
         val connected = YouTubeApi.isConnected(prefs)
-        setupBox.visibility = if (connected) View.GONE else View.VISIBLE
-        connectedBox.visibility = if (connected) View.VISIBLE else View.GONE
-        val name = prefs.getString("yt_channel", "") ?: ""
-        channelView.text = if (name.isEmpty()) "YouTube connected" else "Connected as $name"
-    }
+        val q = prefs.getInt("q", 2)
+        val f = prefs.getInt("fps", 1)
 
-    private fun updateBitrateUi() {
-        customBitrateBox.visibility = if (autoBitrate()) View.GONE else View.VISIBLE
+        section("Go live")
+        card(
+            row("Go live with", null, methodNames[prefs.getInt("method", 0)]) {
+                choose("Go live with", methodNames, prefs.getInt("method", 0)) { putInt("method", it) }
+            }
+        )
+
+        if (account) {
+            section("YouTube account")
+            val rows = ArrayList<View>()
+            if (connected) {
+                val name = prefs.getString("yt_channel", "") ?: ""
+                rows.add(row("Channel", "Connected", name.ifEmpty { "YouTube" }))
+                rows.add(row("Stream title", null, prefs.getString("title", "Free Fire Live")) {
+                    textDialog("Stream title", "Title", prefs.getString("title", "") ?: "", false, false) {
+                        putString("title", it)
+                    }
+                })
+                rows.add(row("Description", null, shorten(prefs.getString("desc", "") ?: "", "None")) {
+                    textDialog("Description", "Description", prefs.getString("desc", "") ?: "", false, false) {
+                        putString("desc", it)
+                    }
+                })
+                rows.add(row("Privacy", null, privacyNames[prefs.getInt("privacy", 0)]) {
+                    choose("Privacy", privacyNames, prefs.getInt("privacy", 0)) { putInt("privacy", it) }
+                })
+                rows.add(row("Disconnect YouTube", "Sign out of this channel", null, LIVE) {
+                    AlertDialog.Builder(this)
+                        .setTitle("Disconnect YouTube?")
+                        .setPositiveButton("Disconnect") { _, _ ->
+                            YouTubeApi.disconnect(prefs)
+                            rebuild()
+                            setStatusText("YouTube disconnected.")
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                })
+            } else {
+                rows.add(row("Google client ID", null, if ((prefs.getString("g_id", "") ?: "").isEmpty()) "Not set" else "Set") {
+                    textDialog("Google client ID", "Client ID", prefs.getString("g_id", "") ?: "", false, false) {
+                        putString("g_id", it)
+                    }
+                })
+                rows.add(row("Google client secret", null, if ((prefs.getString("g_secret", "") ?: "").isEmpty()) "Not set" else "Set") {
+                    textDialog("Google client secret", "Client secret", prefs.getString("g_secret", "") ?: "", true, false) {
+                        putString("g_secret", it)
+                    }
+                })
+                if (hasPendingCode()) rows.add(codeRow())
+                rows.add(
+                    row(
+                        if (connecting) "Waiting for Google..." else "Connect YouTube",
+                        "Sign in with a short code. Your password never enters this app.",
+                        null, ACCENT
+                    ) { connectYouTube() }
+                )
+            }
+            card(*rows.toTypedArray())
+            if (!connected) {
+                note("Create an OAuth client of type TVs and Limited Input devices in Google Cloud Console, then paste its ID and secret above.")
+            }
+        } else {
+            section("Stream key")
+            card(
+                row("Stream URL", null, shorten(prefs.getString("url", defaultUrl) ?: defaultUrl, defaultUrl)) {
+                    textDialog("Stream URL", defaultUrl, prefs.getString("url", defaultUrl) ?: "", false, false) {
+                        putString("url", it)
+                    }
+                },
+                row(
+                    "Stream key", "Copy it from YouTube Studio, Go live, Stream",
+                    if ((prefs.getString("key", "") ?: "").isEmpty()) "Not set" else "\u2022\u2022\u2022\u2022\u2022\u2022"
+                ) {
+                    textDialog("Stream key", "Stream key", prefs.getString("key", "") ?: "", true, false) {
+                        putString("key", it)
+                    }
+                }
+            )
+        }
+
+        section("Video")
+        card(
+            row("Resolution", null, "${qualities[q]}p") {
+                choose("Resolution", qualities.map { "${it}p" }, q) { putInt("q", it) }
+            },
+            row(
+                "Frame rate",
+                "YouTube usually plays live streams at up to 60 fps. Real fps is also limited by your screen refresh rate.",
+                "${fpsOptions[f]} fps"
+            ) {
+                choose("Frame rate", fpsOptions.map { "$it fps" }, f) { putInt("fps", it) }
+            },
+            row("Bitrate", "Auto lowers it by itself if your internet slows down.", bitrateLabel()) {
+                chooseBitrate()
+            },
+            row(
+                "Stream orientation", "Only the live video changes. The app stays as it is.",
+                orientationNames[prefs.getInt("orientation", 0)]
+            ) {
+                choose("Stream orientation", orientationNames, prefs.getInt("orientation", 0)) {
+                    putInt("orientation", it)
+                }
+            }
+        )
+
+        section("Audio")
+        card(
+            row("Audio source", null, audioNames[prefs.getInt("audio", 0)]) {
+                choose("Audio source", audioNames, prefs.getInt("audio", 0)) { putInt("audio", it) }
+            },
+            row("Voice changer", "Only changes your mic voice, not the game sound", voiceNames[prefs.getInt("voice", 0)]) {
+                choose("Voice changer", voiceNames, prefs.getInt("voice", 0)) {
+                    VoiceState.preset = it
+                    putInt("voice", it)
+                }
+            },
+            row("Mic volume", null, "${prefs.getInt("vol_mic", 100)}%") { volumeDialog("Mic volume", "vol_mic") },
+            row("Game volume", null, "${prefs.getInt("vol_game", 100)}%") { volumeDialog("Game volume", "vol_game") }
+        )
+
+        section("Overlay and performance")
+        card(
+            switchRow(
+                "Chat overlay",
+                "A small chat button over your game. Needs the Display over other apps permission.",
+                overlayOn()
+            ) { prefs.edit().putInt("overlay", if (it) 0 else 1).apply() },
+            row(
+                "Performance mode",
+                "Advanced keeps the CPU and Wi-Fi at full speed. It can make the phone warm.",
+                modeNames[prefs.getInt("mode", 0)]
+            ) {
+                choose("Performance mode", modeNames, prefs.getInt("mode", 0)) { putInt("mode", it) }
+            }
+        )
+
+        section("Stability")
+        card(
+            row("Keep running in background", "Stops Android from closing long streams to save battery", null) {
+                try {
+                    startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                } catch (e: Exception) {
+                    toast("Open Settings, Battery, and set Streamzzz to Unrestricted.")
+                }
+            }
+        )
+        note("Tip: turn on Do Not Disturb before you go live, so notifications do not show on your stream.")
     }
 
     private fun render() {
-        if (StreamService.active || StreamService.statusText != "Ready") {
-            statusView.text = StreamService.statusText
-            statusView.setTextColor(if (StreamService.live) LIVE_RED else MUTED)
+        val active = StreamService.active
+        val live = StreamService.live
+        chipText.text = when {
+            live -> "LIVE"
+            active -> "Connecting"
+            else -> "Ready"
         }
-        if (StreamService.active) {
-            startBtn.text = "Stop stream"
-            startBtn.background = rounded(LIVE_RED, 16)
-        } else {
-            startBtn.text = "Go live"
-            startBtn.background = rounded(ACCENT, 16)
+        (chipDot.background as GradientDrawable).setColor(
+            when {
+                live -> LIVE
+                active -> AMBER
+                else -> MUTED
+            }
+        )
+        if (active || StreamService.statusText != "Ready") {
+            statusLine.text = StreamService.statusText
+            statusLine.setTextColor(if (live) ACCENT else MUTED)
         }
+        goBtn.text = if (active) "Stop stream" else "Go live"
+        goBtn.background = if (active) gradient(LIVE, 0xFFFF7A8C.toInt()) else gradient(ACCENT, ACCENT2)
     }
 
     private fun setStatusText(text: String) {
-        statusView.text = text
-        statusView.setTextColor(MUTED)
+        statusLine.text = text
+        statusLine.setTextColor(MUTED)
     }
 
     // ------------------------------------------------------- YouTube sign-in
@@ -382,17 +427,40 @@ class MainActivity : ComponentActivity() {
         prefs.edit().remove("dc_code").remove("dc_expiry").remove("dc_user").remove("dc_wait").apply()
     }
 
+    private fun codeRow(): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(16), dp(18), dp(16))
+        }
+        box.addView(TextView(this).apply {
+            text = prefs.getString("dc_user", "") ?: ""
+            setTextColor(ACCENT)
+            textSize = 30f
+            typeface = Typeface.MONOSPACE
+            letterSpacing = 0.1f
+            gravity = Gravity.CENTER
+        })
+        box.addView(TextView(this).apply {
+            text = "Enter this code on the Google page, approve, then come back to this app."
+            setTextColor(MUTED)
+            textSize = 12f
+            gravity = Gravity.CENTER
+            setPadding(0, dp(6), 0, 0)
+        })
+        return box
+    }
+
     private fun connectYouTube() {
         if (connecting) return
-        val cid = clientIdInput.text.toString().trim()
-        val secret = clientSecretInput.text.toString().trim()
+        val cid = prefs.getString("g_id", "") ?: ""
+        val secret = prefs.getString("g_secret", "") ?: ""
         if (cid.isEmpty() || secret.isEmpty()) {
-            setStatusText("Paste your Google client ID and client secret first.")
+            setStatusText("Set your Google client ID and client secret first.")
             return
         }
-        saveText()
         connecting = true
-        connectBtn.text = "Waiting for Google..."
+        rebuild()
         setStatusText("Contacting Google...")
 
         Thread {
@@ -405,9 +473,8 @@ class MainActivity : ComponentActivity() {
                     .putInt("dc_wait", dc.intervalSec + 1)
                     .apply()
                 runOnUiThread {
-                    codeView.text = dc.userCode
-                    codeView.visibility = View.VISIBLE
-                    setStatusText("Enter this code on the Google page, approve, then come back to this app.")
+                    rebuild()
+                    setStatusText("Enter the code on the Google page. It is already copied.")
                     getSystemService(ClipboardManager::class.java)
                         .setPrimaryClip(ClipData.newPlainText("code", dc.userCode))
                     try {
@@ -474,9 +541,7 @@ class MainActivity : ComponentActivity() {
 
     private fun finishConnect(message: String) {
         connecting = false
-        connectBtn.text = "Connect YouTube"
-        codeView.visibility = View.GONE
-        refreshAccountUi()
+        rebuild()
         setStatusText(message)
     }
 
@@ -492,7 +557,7 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (!autoBitrate()) {
-            val kbps = bitrateInput.text.toString().trim().toIntOrNull()
+            val kbps = prefs.getString("kbps", "")?.toIntOrNull()
             if (kbps == null || kbps < 300) {
                 setStatusText("Custom bitrate must be at least 300 kbps.")
                 return
@@ -503,17 +568,18 @@ class MainActivity : ComponentActivity() {
                 setStatusText("Connect your YouTube account first.")
                 return
             }
-            if (titleInput.text.toString().isBlank()) {
+            if ((prefs.getString("title", "") ?: "").isBlank()) {
                 setStatusText("Enter a title for your live stream.")
                 return
             }
         } else {
-            if (urlInput.text.toString().isBlank() || keyInput.text.toString().isBlank()) {
-                setStatusText("Enter the stream URL and the stream key first.")
+            if ((prefs.getString("url", defaultUrl) ?: "").isBlank() ||
+                (prefs.getString("key", "") ?: "").isBlank()
+            ) {
+                setStatusText("Set the stream URL and the stream key first.")
                 return
             }
         }
-        saveText()
 
         val needed = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 33) needed.add(Manifest.permission.POST_NOTIFICATIONS)
@@ -553,15 +619,15 @@ class MainActivity : ComponentActivity() {
     private fun launchService(code: Int, data: Intent) {
         if (!accountMode()) {
             prefs.edit().remove("last_chat_id").apply()
-            val base = urlInput.text.toString().trim().trimEnd('/')
-            val key = keyInput.text.toString().trim()
+            val base = (prefs.getString("url", defaultUrl) ?: defaultUrl).trim().trimEnd('/')
+            val key = (prefs.getString("key", "") ?: "").trim()
             startServiceWith(code, data, "$base/$key")
             return
         }
 
         setStatusText("Creating your live stream on YouTube...")
-        val title = titleInput.text.toString().trim().take(100)
-        val desc = descInput.text.toString().trim()
+        val title = (prefs.getString("title", "") ?: "").trim().take(100)
+        val desc = (prefs.getString("desc", "") ?: "").trim()
         val privacy = privacyKeys[prefs.getInt("privacy", 0)]
         Thread {
             try {
@@ -586,7 +652,7 @@ class MainActivity : ComponentActivity() {
         val kbps = if (auto) {
             autoKbps(q, fps)
         } else {
-            bitrateInput.text.toString().trim().toIntOrNull() ?: autoKbps(q, fps)
+            prefs.getString("kbps", "")?.toIntOrNull() ?: autoKbps(q, fps)
         }
 
         val i = Intent(this, StreamService::class.java)
@@ -602,6 +668,9 @@ class MainActivity : ComponentActivity() {
             .putExtra(StreamService.EXTRA_OVERLAY, overlayOn())
             .putExtra(StreamService.EXTRA_AUDIO, audioKeys[prefs.getInt("audio", 0)])
             .putExtra(StreamService.EXTRA_ADVANCED, prefs.getInt("mode", 0) == 1)
+            .putExtra(StreamService.EXTRA_VOICE, prefs.getInt("voice", 0))
+            .putExtra(StreamService.EXTRA_MIC_VOL, prefs.getInt("vol_mic", 100))
+            .putExtra(StreamService.EXTRA_GAME_VOL, prefs.getInt("vol_game", 100))
         ContextCompat.startForegroundService(this, i)
         setStatusText("Starting...")
     }
@@ -611,17 +680,27 @@ class MainActivity : ComponentActivity() {
     private fun hasMic() =
         checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
-    private fun saveText() {
-        if (!::urlInput.isInitialized) return
-        prefs.edit()
-            .putString("url", urlInput.text.toString().trim())
-            .putString("key", keyInput.text.toString().trim())
-            .putString("kbps", bitrateInput.text.toString().trim())
-            .putString("g_id", clientIdInput.text.toString().trim())
-            .putString("g_secret", clientSecretInput.text.toString().trim())
-            .putString("title", titleInput.text.toString())
-            .putString("desc", descInput.text.toString())
-            .apply()
+    private fun putInt(key: String, v: Int) {
+        prefs.edit().putInt(key, v).apply()
+        rebuild()
+    }
+
+    private fun putString(key: String, v: String) {
+        prefs.edit().putString(key, v).apply()
+        rebuild()
+    }
+
+    private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    private fun shorten(s: String, empty: String): String {
+        val t = s.trim()
+        if (t.isEmpty()) return empty
+        return if (t.length > 22) t.take(20) + "..." else t
+    }
+
+    private fun bitrateLabel(): String {
+        if (autoBitrate()) return "Auto"
+        return (prefs.getString("kbps", "") ?: "") + " kbps"
     }
 
     // Safe starting bitrate. The stream lowers it by itself if the internet is slow.
@@ -641,14 +720,6 @@ class MainActivity : ComponentActivity() {
         return (Math.round(base * mult / 100.0) * 100).toInt()
     }
 
-    private fun applyOrientation(idx: Int) {
-        requestedOrientation = when (idx) {
-            0 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            1 -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-    }
-
     // Output size follows the real screen shape so the picture is never stretched.
     private fun streamSize(quality: Int, orientationIdx: Int): Pair<Int, Int> {
         val b = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
@@ -663,6 +734,114 @@ class MainActivity : ComponentActivity() {
         return if (landscape) Pair(longOut, quality) else Pair(quality, longOut)
     }
 
+    // ------------------------------------------------------------ dialogs
+
+    private fun choose(title: String, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setSingleChoiceItems(options.toTypedArray(), selected) { d, which ->
+                d.dismiss()
+                onPick(which)
+            }
+            .show()
+    }
+
+    private fun chooseBitrate() {
+        choose("Bitrate", listOf("Auto (recommended)", "Custom"), prefs.getInt("bmode", 0)) { pos ->
+            if (pos == 0) {
+                putInt("bmode", 0)
+            } else {
+                val q = qualities[prefs.getInt("q", 2)]
+                val fps = fpsOptions[prefs.getInt("fps", 1)]
+                val start = (prefs.getString("kbps", "") ?: "").ifEmpty { autoKbps(q, fps).toString() }
+                textDialog("Custom bitrate (kbps)", "For example 3000", start, false, true) { v ->
+                    val n = v.toIntOrNull()
+                    if (n == null || n < 300) {
+                        toast("Bitrate must be at least 300 kbps.")
+                    } else {
+                        prefs.edit().putInt("bmode", 1).putString("kbps", n.toString()).apply()
+                        rebuild()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun textDialog(
+        title: String, hint: String, current: String,
+        secret: Boolean, numeric: Boolean, onSave: (String) -> Unit
+    ) {
+        val et = EditText(this).apply {
+            setText(current)
+            this.hint = hint
+            setSingleLine(true)
+            inputType = when {
+                numeric -> InputType.TYPE_CLASS_NUMBER
+                secret -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                else -> InputType.TYPE_CLASS_TEXT
+            }
+            setSelection(text.length)
+        }
+        val box = FrameLayout(this).apply {
+            setPadding(dp(22), dp(8), dp(22), 0)
+            addView(et)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("Save") { _, _ -> onSave(et.text.toString().trim()) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun volumeDialog(title: String, key: String) {
+        val cur = prefs.getInt(key, 100)
+        val value = TextView(this).apply {
+            text = "$cur%"
+            setTextColor(ACCENT)
+            textSize = 24f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+        val bar = SeekBar(this).apply {
+            max = 200
+            progress = cur
+            progressTintList = ColorStateList.valueOf(ACCENT)
+            thumbTintList = ColorStateList.valueOf(ACCENT)
+        }
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                value.text = "$p%"
+            }
+
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(12), dp(22), 0)
+            addView(value)
+            addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
+            addView(TextView(this@MainActivity).apply {
+                text = "100% is normal. Up to 200% makes it louder."
+                setTextColor(MUTED)
+                textSize = 12f
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8), 0, 0)
+            })
+        }
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val p = bar.progress
+                if (key == "vol_mic") VoiceState.micGain = p / 100f else VoiceState.gameGain = p / 100f
+                putInt(key, p)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     // ------------------------------------------------------- view builders
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -672,106 +851,114 @@ class MainActivity : ComponentActivity() {
         cornerRadius = dp(radiusDp).toFloat()
     }
 
-    private fun column(vararg views: View) = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-        views.forEach { addView(it) }
+    private fun gradient(a: Int, b: Int) =
+        GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(a, b)).apply {
+            cornerRadius = dp(28).toFloat()
+        }
+
+    private fun View.makeSelectable() {
+        val tv = TypedValue()
+        this@MainActivity.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
+        setBackgroundResource(tv.resourceId)
     }
 
-    private fun card(title: String, vararg views: View): LinearLayout {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(CARD, 20)
-            setPadding(dp(16), dp(14), dp(16), dp(10))
-            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(12) }
-        }
-        box.addView(TextView(this).apply {
-            text = title
+    private fun section(text: String) {
+        content.addView(TextView(this).apply {
+            this.text = text
             setTextColor(ACCENT)
-            textSize = 12f
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
-            letterSpacing = 0.08f
-            setPadding(0, 0, 0, dp(10))
+            setPadding(dp(6), dp(20), 0, dp(8))
         })
-        views.forEach { box.addView(it) }
-        return box
     }
 
-    private fun field(label: String, view: View): LinearLayout {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }
-        }
-        box.addView(TextView(this).apply {
-            text = label
+    private fun note(text: String) {
+        content.addView(TextView(this).apply {
+            this.text = text
             setTextColor(MUTED)
             textSize = 12f
-            setPadding(dp(2), 0, 0, dp(4))
+            setPadding(dp(8), dp(10), dp(8), 0)
         })
-        box.addView(view, LinearLayout.LayoutParams(MATCH, WRAP))
-        return box
     }
 
-    private fun hint(text: String) = TextView(this).apply {
-        this.text = text
-        setTextColor(MUTED)
-        textSize = 11f
-        setPadding(dp(2), 0, 0, dp(10))
-    }
-
-    private fun smallButton(text: String, color: Int, onClick: () -> Unit) = Button(this).apply {
-        this.text = text
-        isAllCaps = false
-        textSize = 14f
-        setTextColor(Color.WHITE)
-        background = rounded(color, 12)
-        setPadding(0, dp(10), 0, dp(10))
-        layoutParams = LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(10) }
-        setOnClickListener { onClick() }
-    }
-
-    private fun input(hint: String, value: String, type: Int) = EditText(this).apply {
-        setText(value)
-        this.hint = hint
-        inputType = type
-        setSingleLine(true)
-        setTextColor(TEXT)
-        setHintTextColor(MUTED)
-        textSize = 15f
-        background = rounded(FIELD, 12)
-        setPadding(dp(14), dp(12), dp(14), dp(12))
-    }
-
-    private fun spinner(items: List<String>, selected: Int, onPick: (Int) -> Unit): View {
-        val sp = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                items
-            )
-            setSelection(selected)
-            background = null
-            setPadding(dp(8), dp(10), dp(30), dp(10))
-            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                    onPick(pos)
-                }
-
-                override fun onNothingSelected(p: AdapterView<*>?) {}
+    private fun card(vararg rows: View) {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(CARD, 22)
+        }
+        rows.forEachIndexed { i, r ->
+            if (i > 0) {
+                box.addView(
+                    View(this).apply { setBackgroundColor(DIV) },
+                    LinearLayout.LayoutParams(MATCH, 1).apply {
+                        leftMargin = dp(18)
+                        rightMargin = dp(18)
+                    }
+                )
             }
+            box.addView(r, LinearLayout.LayoutParams(MATCH, WRAP))
         }
-        return FrameLayout(this).apply {
-            background = rounded(FIELD, 12)
-            addView(sp, FrameLayout.LayoutParams(MATCH, WRAP))
-            addView(
-                TextView(context).apply {
-                    text = "\u25BE"
-                    setTextColor(MUTED)
-                    textSize = 16f
-                },
-                FrameLayout.LayoutParams(WRAP, WRAP, Gravity.END or Gravity.CENTER_VERTICAL).apply {
-                    marginEnd = dp(14)
-                }
-            )
+        content.addView(box, LinearLayout.LayoutParams(MATCH, WRAP))
+    }
+
+    private fun row(
+        title: String,
+        subtitle: String? = null,
+        value: String? = null,
+        titleColor: Int = TEXT,
+        onClick: (() -> Unit)? = null
+    ): View {
+        val r = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(14))
         }
+        if (onClick != null) {
+            r.makeSelectable()
+            r.setOnClickListener { onClick() }
+        }
+        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        left.addView(TextView(this).apply {
+            text = title
+            setTextColor(titleColor)
+            textSize = 16f
+        })
+        if (subtitle != null) {
+            left.addView(TextView(this).apply {
+                text = subtitle
+                setTextColor(MUTED)
+                textSize = 12f
+                setPadding(0, dp(2), 0, 0)
+            })
+        }
+        r.addView(left, LinearLayout.LayoutParams(0, WRAP, 1f))
+        if (value != null) {
+            r.addView(TextView(this).apply {
+                text = value
+                setTextColor(ACCENT)
+                textSize = 15f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                maxWidth = dp(160)
+                gravity = Gravity.END
+                setPadding(dp(12), 0, 0, 0)
+            })
+        }
+        return r
+    }
+
+    private fun switchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit): View {
+        val r = row(title, subtitle, null) as LinearLayout
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        val sw = Switch(this).apply {
+            isChecked = checked
+            thumbTintList = ColorStateList(states, intArrayOf(ACCENT, 0xFFB8B0C0.toInt()))
+            trackTintList = ColorStateList(states, intArrayOf(0x66FF4FA3, 0x553A3344))
+            setOnCheckedChangeListener { _, c -> onChange(c) }
+        }
+        r.addView(sw)
+        r.makeSelectable()
+        r.setOnClickListener { sw.toggle() }
+        return r
     }
 }
