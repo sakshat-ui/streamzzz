@@ -2,12 +2,14 @@ package com.streamzzz.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -22,9 +24,12 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
+import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -32,8 +37,11 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-// Floating chat button + chat panel + screensaver, drawn over the game.
-class OverlayController(private val service: Context) {
+// Floating button + panel (chat, audio) + screensaver, drawn over the game.
+class OverlayController(
+    private val service: Context,
+    private val tuner: AudioTuner
+) {
 
     private val ui = ContextThemeWrapper(service, android.R.style.Theme_DeviceDefault)
     private val wm = service.getSystemService(WindowManager::class.java)
@@ -42,6 +50,7 @@ class OverlayController(private val service: Context) {
     private val prefs: SharedPreferences =
         service.getSharedPreferences("streamzzz", Context.MODE_PRIVATE)
     private val slop = ViewConfiguration.get(service).scaledTouchSlop
+    private val startedAt = SystemClock.elapsedRealtime()
 
     private val YELLOW = 0xFFFFC933.toInt()
     private val PANEL_BG = 0xE6141821.toInt()
@@ -50,36 +59,60 @@ class OverlayController(private val service: Context) {
     private val MATCH = WindowManager.LayoutParams.MATCH_PARENT
     private val WRAP = WindowManager.LayoutParams.WRAP_CONTENT
 
+    private val quickReplies = listOf("Thanks for watching!", "Like & subscribe!", "Welcome!", "GG")
+
     private var bubble: FrameLayout? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var badge: TextView? = null
     private var panel: LinearLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
+    private var chatPage: LinearLayout? = null
+    private var audioPage: LinearLayout? = null
+    private var tabChat: TextView? = null
+    private var tabAudio: TextView? = null
     private var chatList: LinearLayout? = null
     private var chatScroll: ScrollView? = null
     private var input: EditText? = null
     private var noteView: TextView? = null
+    private var statsView: TextView? = null
+    private var audioNote: TextView? = null
     private var saver: View? = null
 
     private val messages = ArrayList<Pair<String, String>>()
     private var unread = 0
     private var lastNote = ""
+    private var currentTab = 0
 
     @Volatile private var running = false
     @Volatile private var panelOpen = false
     @Volatile private var liveChatId = ""
+    @Volatile private var viewers = -1
     private val wake = LinkedBlockingQueue<Int>()
+    private val statsWake = LinkedBlockingQueue<Int>()
+
+    private val tick = object : Runnable {
+        override fun run() {
+            updateStats()
+            if (running && panelOpen) main.postDelayed(this, 1000)
+        }
+    }
 
     fun start() {
         if (running) return
         running = true
         addBubble()
-        if (running) startPolling()
+        if (running) {
+            applySavedVolumes()
+            startPolling()
+            startStats()
+        }
     }
 
     fun stop() {
         running = false
         wake.offer(0)
+        statsWake.offer(0)
+        main.removeCallbacks(tick)
         hideSaver()
         closePanel()
         bubble?.let {
@@ -95,8 +128,8 @@ class OverlayController(private val service: Context) {
         if (!running || panelOpen) return
         val p = buildPanel()
         val b = wm.currentWindowMetrics.bounds
-        val w = min(dp(320), (b.width() * 0.62f).toInt())
-        val h = min(dp(260), (b.height() * 0.55f).toInt())
+        val w = min(dp(340), (b.width() * 0.64f).toInt())
+        val h = min(dp(300), (b.height() * 0.72f).toInt())
         val lp = WindowManager.LayoutParams(
             w, h,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -124,22 +157,31 @@ class OverlayController(private val service: Context) {
         updateBadge()
         messages.forEach { chatList?.addView(messageView(it.first, it.second)) }
         chatScroll?.post { chatScroll?.fullScroll(View.FOCUS_DOWN) }
+        main.post(tick)
         wake.offer(1)
+        statsWake.offer(1)
     }
 
     private fun closePanel() {
         val p = panel ?: return
         panelFocusable(false)
+        main.removeCallbacks(tick)
         try {
             wm.removeView(p)
         } catch (e: Exception) {
         }
         panel = null
         panelParams = null
+        chatPage = null
+        audioPage = null
+        tabChat = null
+        tabAudio = null
         chatList = null
         chatScroll = null
         input = null
         noteView = null
+        statsView = null
+        audioNote = null
         panelOpen = false
     }
 
@@ -257,40 +299,93 @@ class OverlayController(private val service: Context) {
         val box = LinearLayout(ui).apply {
             orientation = LinearLayout.VERTICAL
             background = rounded(PANEL_BG, 16)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(10), dp(6), dp(10), dp(8))
         }
 
         val header = LinearLayout(ui).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        header.addView(
-            TextView(ui).apply {
-                text = "Live chat"
-                setTextColor(YELLOW)
-                textSize = 13f
-                typeface = Typeface.DEFAULT_BOLD
-            },
-            LinearLayout.LayoutParams(0, WRAP, 1f)
-        )
+        val tc = headerButton("Chat") { showTab(0) }
+        val ta = headerButton("Audio") { showTab(1) }
+        tabChat = tc
+        tabAudio = ta
+        header.addView(tc)
+        header.addView(ta)
+        header.addView(View(ui), LinearLayout.LayoutParams(0, 1, 1f))
         header.addView(headerButton("Screensaver") { showSaver() })
         header.addView(headerButton("\u2715") { closePanel() })
         box.addView(header)
+
+        statsView = TextView(ui).apply {
+            setTextColor(MUTED)
+            textSize = 11f
+            setPadding(dp(8), 0, 0, dp(2))
+        }
+        box.addView(statsView)
 
         noteView = TextView(ui).apply {
             setTextColor(MUTED)
             textSize = 11f
             text = lastNote
+            setPadding(dp(8), 0, 0, dp(2))
             visibility = if (lastNote.isEmpty()) View.GONE else View.VISIBLE
         }
         box.addView(noteView)
+
+        val pages = FrameLayout(ui)
+        val cp = buildChatPage()
+        val ap = buildAudioPage()
+        chatPage = cp
+        audioPage = ap
+        pages.addView(cp, FrameLayout.LayoutParams(MATCH, MATCH))
+        pages.addView(ap, FrameLayout.LayoutParams(MATCH, MATCH))
+        box.addView(pages, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        box.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_OUTSIDE) panelFocusable(false)
+            false
+        }
+        showTab(currentTab)
+        updateStats()
+        return box
+    }
+
+    private fun showTab(i: Int) {
+        currentTab = i
+        chatPage?.visibility = if (i == 0) View.VISIBLE else View.GONE
+        audioPage?.visibility = if (i == 1) View.VISIBLE else View.GONE
+        tabChat?.setTextColor(if (i == 0) YELLOW else MUTED)
+        tabAudio?.setTextColor(if (i == 1) YELLOW else MUTED)
+        if (i == 1) panelFocusable(false)
+    }
+
+    private fun buildChatPage(): LinearLayout {
+        val page = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
 
         val list = LinearLayout(ui).apply { orientation = LinearLayout.VERTICAL }
         val scroll = ScrollView(ui).apply { isVerticalScrollBarEnabled = false }
         scroll.addView(list)
         chatList = list
         chatScroll = scroll
-        box.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        page.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+
+        val chipsScroll = HorizontalScrollView(ui).apply { isHorizontalScrollBarEnabled = false }
+        val chipsRow = LinearLayout(ui).apply { orientation = LinearLayout.HORIZONTAL }
+        quickReplies.forEach { q ->
+            chipsRow.addView(
+                chip(q),
+                LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(6) }
+            )
+        }
+        chipsScroll.addView(chipsRow)
+        page.addView(
+            chipsScroll,
+            LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(4)
+            }
+        )
 
         val row = LinearLayout(ui).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -327,13 +422,98 @@ class OverlayController(private val service: Context) {
         input = et
         row.addView(et, LinearLayout.LayoutParams(0, WRAP, 1f))
         row.addView(headerButton("Send") { sendReply() })
-        box.addView(row)
+        page.addView(row)
+        return page
+    }
 
-        box.setOnTouchListener { _, e ->
-            if (e.action == MotionEvent.ACTION_OUTSIDE) panelFocusable(false)
-            false
+    private fun buildAudioPage(): LinearLayout {
+        val page = LinearLayout(ui).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(8), dp(4), 0)
         }
-        return box
+        page.addView(volumeRow("Microphone", "vol_mic") { v -> tuner.setMicVolume(v) })
+        page.addView(volumeRow("Game audio", "vol_game") { v -> tuner.setGameVolume(v) })
+        page.addView(TextView(ui).apply {
+            text = "Changes apply live. 100% is normal, up to 200% boosts."
+            setTextColor(MUTED)
+            textSize = 11f
+        })
+        val note = TextView(ui).apply {
+            setTextColor(MUTED)
+            textSize = 10f
+            setPadding(0, dp(6), 0, 0)
+            visibility = View.GONE
+        }
+        audioNote = note
+        page.addView(note)
+        return page
+    }
+
+    private fun volumeRow(label: String, key: String, apply: (Float) -> Boolean): LinearLayout {
+        val saved = prefs.getInt(key, 100)
+        var lastNonZero = if (saved > 0) saved else 100
+
+        val row = LinearLayout(ui).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        val top = LinearLayout(ui).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val title = TextView(ui).apply {
+            text = "$label  $saved%"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+        }
+        val muteBtn = headerButton(if (saved == 0) "Unmute" else "Mute") {}
+        top.addView(title, LinearLayout.LayoutParams(0, WRAP, 1f))
+        top.addView(muteBtn)
+
+        val bar = SeekBar(ui).apply {
+            max = 200
+            progress = saved
+            progressTintList = ColorStateList.valueOf(YELLOW)
+            thumbTintList = ColorStateList.valueOf(YELLOW)
+        }
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                title.text = "$label  $p%"
+                if (p > 0) lastNonZero = p
+                prefs.edit().putInt(key, p).apply()
+                muteBtn.text = if (p == 0) "Unmute" else "Mute"
+                if (!apply(p / 100f)) showAudioUnsupported()
+            }
+
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        muteBtn.setOnClickListener { bar.progress = if (bar.progress == 0) lastNonZero else 0 }
+
+        row.addView(top)
+        row.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
+        return row
+    }
+
+    private fun showAudioUnsupported() {
+        val n = audioNote ?: return
+        if (n.visibility == View.VISIBLE) return
+        n.text = "Volume control is not available in this build.\n" + tuner.describe().take(300)
+        n.visibility = View.VISIBLE
+    }
+
+    private fun applySavedVolumes() {
+        thread(name = "streamzzz-vol") {
+            try {
+                Thread.sleep(1500)
+            } catch (e: InterruptedException) {
+                return@thread
+            }
+            val mic = prefs.getInt("vol_mic", 100)
+            val game = prefs.getInt("vol_game", 100)
+            if (mic != 100) tuner.setMicVolume(mic / 100f)
+            if (game != 100) tuner.setGameVolume(game / 100f)
+        }
     }
 
     private fun positionPanel() {
@@ -373,10 +553,15 @@ class OverlayController(private val service: Context) {
 
     private fun sendReply() {
         val et = input ?: return
-        val text = et.text.toString().trim()
-        if (text.isEmpty()) return
+        val text = et.text.toString()
         et.setText("")
         panelFocusable(false)
+        sendText(text)
+    }
+
+    private fun sendText(raw: String) {
+        val text = raw.trim()
+        if (text.isEmpty()) return
         val chat = liveChatId
         if (chat.isEmpty()) {
             setNote("Chat is not ready yet.")
@@ -400,6 +585,13 @@ class OverlayController(private val service: Context) {
             it.text = text
             it.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
         }
+    }
+
+    private fun updateStats() {
+        val sec = (SystemClock.elapsedRealtime() - startedAt) / 1000
+        val t = String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)
+        val v = viewers
+        statsView?.text = if (v >= 0) "$t  \u2022  $v watching" else t
     }
 
     private fun addMessage(author: String, text: String) {
@@ -430,7 +622,7 @@ class OverlayController(private val service: Context) {
         }
     }
 
-    // ------------------------------------------------------------ chat polling
+    // ------------------------------------------------------------ background work
 
     private fun startPolling() {
         thread(name = "streamzzz-chat") {
@@ -472,6 +664,33 @@ class OverlayController(private val service: Context) {
                 }
                 try {
                     wake.poll(waitMs, TimeUnit.MILLISECONDS)
+                } catch (e: InterruptedException) {
+                    break
+                }
+            }
+        }
+    }
+
+    private fun startStats() {
+        thread(name = "streamzzz-stats") {
+            var videoId = ""
+            while (running) {
+                try {
+                    if (YouTubeApi.isConnected(prefs)) {
+                        val token = YouTubeApi.validAccessToken(prefs)
+                        if (videoId.isEmpty()) {
+                            videoId = if (prefs.getString("last_chat_id", "").isNullOrEmpty()) {
+                                YouTubeStats.activeBroadcastId(token)
+                            } else {
+                                prefs.getString("last_broadcast", "").orEmpty()
+                            }
+                        }
+                        if (videoId.isNotEmpty()) viewers = YouTubeStats.viewers(token, videoId)
+                    }
+                } catch (e: Exception) {
+                }
+                try {
+                    statsWake.poll(60, TimeUnit.SECONDS)
                 } catch (e: InterruptedException) {
                     break
                 }
@@ -562,5 +781,14 @@ class OverlayController(private val service: Context) {
         typeface = Typeface.DEFAULT_BOLD
         setPadding(dp(8), dp(6), dp(8), dp(6))
         setOnClickListener { onClick() }
+    }
+
+    private fun chip(label: String) = TextView(ui).apply {
+        text = label
+        setTextColor(Color.WHITE)
+        textSize = 12f
+        background = rounded(FIELD, 14)
+        setPadding(dp(10), dp(6), dp(10), dp(6))
+        setOnClickListener { sendText(label) }
     }
 }
