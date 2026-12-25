@@ -172,7 +172,7 @@ class StreamService : Service(), ConnectChecker {
             setStatus("Connecting...")
 
             if (overlayEnabled && Settings.canDrawOverlays(this)) {
-                overlay = OverlayController(this).also { it.start() }
+                overlay = OverlayController(this, AudioTuner { audio }).also { it.start() }
             }
         } catch (e: Exception) {
             fail("Could not start: ${e.message ?: "unknown error"}")
