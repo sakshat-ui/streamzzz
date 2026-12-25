@@ -3,8 +3,8 @@ package com.streamzzz.app
 import java.lang.reflect.Method
 import java.util.IdentityHashMap
 
-// Changes mic and game volume on the library's audio source.
-// It looks the volume functions up by name, so the build never breaks if a name differs.
+// Changes mic and game volume. Uses our own audio engine when it is running.
+// If not, it tries the library's own volume functions by name.
 class AudioTuner(private val sourceProvider: () -> Any?) {
 
     private val micNames = listOf("setMicrophoneVolume", "setMicVolume", "setMicrophoneGain")
@@ -13,6 +13,8 @@ class AudioTuner(private val sourceProvider: () -> Any?) {
     )
 
     fun setMicVolume(v: Float): Boolean {
+        VoiceState.micGain = v
+        if (VoiceState.hookActive) return true
         val root = sourceProvider() ?: return false
         if (invoke(root, micNames, v)) return true
         if (root.javaClass.simpleName == "MicrophoneSource") {
@@ -22,6 +24,8 @@ class AudioTuner(private val sourceProvider: () -> Any?) {
     }
 
     fun setGameVolume(v: Float): Boolean {
+        VoiceState.gameGain = v
+        if (VoiceState.hookActive) return true
         val root = sourceProvider() ?: return false
         if (invoke(root, gameNames, v)) return true
         if (root.javaClass.simpleName == "InternalAudioSource") {
