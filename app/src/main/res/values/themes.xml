@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Streamzzz" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:colorAccent">#FFFF4FA3</item>
+        <item name="android:colorControlActivated">#FFFF4FA3</item>
+        <item name="android:windowBackground">#FF0B0A0F</item>
+        <item name="android:alertDialogTheme">@style/Theme.Streamzzz.Dialog</item>
+    </style>
+
+    <style name="Theme.Streamzzz.Dialog" parent="android:Theme.DeviceDefault.Dialog.Alert">
+        <item name="android:colorAccent">#FFFF4FA3</item>
+        <item name="android:colorControlActivated">#FFFF4FA3</item>
+    </style>
+</resources>
