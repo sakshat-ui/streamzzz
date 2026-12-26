@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.hardware.display.DisplayManager
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.net.wifi.WifiManager
@@ -15,6 +16,8 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.util.DisplayMetrics
+import android.view.Display
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.pedro.common.ConnectChecker
@@ -22,9 +25,13 @@ import com.pedro.encoder.input.sources.audio.InternalAudioSource
 import com.pedro.encoder.input.sources.audio.MicrophoneSource
 import com.pedro.encoder.input.sources.audio.MixAudioSource
 import com.pedro.encoder.input.sources.video.ScreenSource
+import com.pedro.encoder.utils.ViewPort
 import com.pedro.library.generic.GenericStream
 import com.pedro.library.util.BitrateAdapter
+import com.pedro.library.view.GlStreamInterface
 import java.util.Locale
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 class StreamService : Service(), ConnectChecker {
 
@@ -32,6 +39,7 @@ class StreamService : Service(), ConnectChecker {
         const val ACTION_START = "com.streamzzz.app.START"
         const val ACTION_STOP = "com.streamzzz.app.STOP"
         const val ACTION_CHAT = "com.streamzzz.app.CHAT"
+        const val ACTION_REFRAME = "com.streamzzz.app.REFRAME"
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
         const val EXTRA_URL = "url"
@@ -61,6 +69,7 @@ class StreamService : Service(), ConnectChecker {
 
     private val main = Handler(Looper.getMainLooper())
     private var stream: GenericStream? = null
+    private var screenSource: ScreenSource? = null
     private var projection: MediaProjection? = null
     private var cpuLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -69,6 +78,22 @@ class StreamService : Service(), ConnectChecker {
     private var audioHook: AudioHook? = null
     private var overlayEnabled = false
     @Volatile private var lastStat = 0L
+
+    // Stream screen (crop) state
+    private var encW = 0
+    private var encH = 0
+    private var framingApplied = false
+    private var framingBroken = false
+    private var displayListenerOn = false
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                main.postDelayed({ applyFraming() }, 300)
+            }
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -82,6 +107,7 @@ class StreamService : Service(), ConnectChecker {
                 stopSelf()
             }
             ACTION_CHAT -> openChat()
+            ACTION_REFRAME -> applyFraming()
         }
         return START_NOT_STICKY
     }
@@ -156,7 +182,9 @@ class StreamService : Service(), ConnectChecker {
             // changes the voice, sets the volumes and mixes in the game sound.
             val audio = if (audioMode == "game") InternalAudioSource(p) else MicrophoneSource()
 
-            val s = GenericStream(applicationContext, this, ScreenSource(applicationContext, p), audio)
+            val screen = ScreenSource(applicationContext, p)
+            screenSource = screen
+            val s = GenericStream(applicationContext, this, screen, audio)
             stream = s
 
             if (!s.prepareVideo(w, h, kbps * 1000, fps)) {
@@ -181,6 +209,15 @@ class StreamService : Service(), ConnectChecker {
 
             main.postDelayed({ installAudioHook(audio, p, audioMode, 0) }, 700)
 
+            // Stream screen (crop): only does anything if you turned it on in the app.
+            encW = w
+            encH = h
+            framingApplied = false
+            framingBroken = false
+            registerDisplayListener()
+            main.postDelayed({ applyFraming() }, 900)
+            main.postDelayed({ applyFraming() }, 2500)
+
             if (overlayEnabled && Settings.canDrawOverlays(this)) {
                 overlay = OverlayController(this, AudioTuner { audio }).also { it.start() }
             }
@@ -188,6 +225,76 @@ class StreamService : Service(), ConnectChecker {
             fail("Could not start: ${e.message ?: "unknown error"}")
         }
     }
+
+    // ------------------------------------------------------------ stream screen
+
+    private fun registerDisplayListener() {
+        if (displayListenerOn) return
+        getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, main)
+        displayListenerOn = true
+    }
+
+    private fun unregisterDisplayListener() {
+        if (!displayListenerOn) return
+        try {
+            getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
+        } catch (ignored: Exception) {
+        }
+        displayListenerOn = false
+    }
+
+    // Captures the real screen in its current shape, then shows only the chosen part of it.
+    private fun applyFraming() {
+        if (!active || framingBroken) return
+        val s = stream ?: return
+        val src = screenSource ?: return
+        val prefs = getSharedPreferences("streamzzz", MODE_PRIVATE)
+        val mode = prefs.getInt("crop_mode", 0)
+        if (mode == 0 && !framingApplied) return
+
+        try {
+            val gsi = (s.getGlInterface() as? GlStreamInterface) ?: return
+            if (mode == 0) {
+                src.resize(encW, encH)
+                gsi.setStreamViewPort(ViewPort(0, 0, encW, encH))
+                framingApplied = false
+                return
+            }
+
+            gsi.autoHandleOrientation = false
+
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            getSystemService(DisplayManager::class.java)
+                .getDisplay(Display.DEFAULT_DISPLAY).getRealMetrics(dm)
+            val landscape = dm.widthPixels > dm.heightPixels
+            val longSide = maxOf(dm.widthPixels, dm.heightPixels)
+            val shortSide = minOf(dm.widthPixels, dm.heightPixels)
+            val capLong = min(longSide, 2400) and 1.inv()
+            val capShort = ((capLong.toDouble() * shortSide / longSide).roundToInt()) and 1.inv()
+            val cw = if (landscape) capLong else capShort
+            val ch = if (landscape) capShort else capLong
+
+            val custom = mode == 2
+            val zoom = if (custom) prefs.getInt("crop_zoom", 100) / 100f else 1f
+            val px = if (custom) prefs.getInt("crop_px", 0) / 100f else 0f
+            val py = if (custom) prefs.getInt("crop_py", 0) / 100f else 0f
+
+            src.resize(cw, ch)
+            val v = Framing.viewport(encW, encH, cw.toFloat() / ch, zoom, px, py)
+            gsi.setStreamViewPort(ViewPort(v[0], v[1], v[2], v[3]))
+            framingApplied = true
+        } catch (e: Throwable) {
+            framingBroken = true
+            Toast.makeText(
+                this,
+                "Stream screen editor is not supported on this build.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    // ------------------------------------------------------------ audio engine
 
     private fun installAudioHook(source: Any, p: MediaProjection, mode: String, attempt: Int) {
         if (!active || stream == null) return
@@ -230,6 +337,10 @@ class StreamService : Service(), ConnectChecker {
     }
 
     private fun stopLive() {
+        unregisterDisplayListener()
+        framingApplied = false
+        screenSource = null
+
         try {
             overlay?.stop()
         } catch (ignored: Exception) {
