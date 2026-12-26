@@ -18,29 +18,26 @@ jobs:
         with:
           name: Streamzzz-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-      - name: Print audio library API
+      - name: Print video library API
         if: always()
         run: |
+          mkdir -p /tmp/enc /tmp/lib
           ENC=$(find / -name 'encoder-2.6.7*.aar' 2>/dev/null | head -1)
-          COM=$(find / -name 'common-2.6.7*.aar' 2>/dev/null | head -1)
-          mkdir -p /tmp/enc /tmp/com
+          LIB=$(find / -name 'library-2.6.7*.aar' 2>/dev/null | head -1)
           if [ -n "$ENC" ]; then (cd /tmp/enc && unzip -o -q "$ENC" classes.jar); fi
-          if [ -n "$COM" ]; then (cd /tmp/com && unzip -o -q "$COM" classes.jar); fi
+          if [ -n "$LIB" ]; then (cd /tmp/lib && unzip -o -q "$LIB" classes.jar); fi
+          CP=/tmp/enc/classes.jar:/tmp/lib/classes.jar
           {
-            echo '## RootEncoder audio API'
+            echo '## RootEncoder video API'
             echo '```'
-            javap -p -cp /tmp/enc/classes.jar:/tmp/com/classes.jar \
-              com.pedro.encoder.input.sources.audio.AudioSource \
-              com.pedro.encoder.input.sources.audio.MicrophoneSource \
-              com.pedro.encoder.input.sources.audio.InternalAudioSource \
-              com.pedro.encoder.input.sources.audio.MixAudioSource \
-              com.pedro.encoder.input.audio.GetMicrophoneData \
-              com.pedro.encoder.input.audio.CustomAudioEffect \
-              com.pedro.encoder.input.audio.MicrophoneManager 2>&1 || true
-            echo '```'
-            echo '## Frame classes'
-            echo '```'
-            unzip -l /tmp/com/classes.jar 2>/dev/null | grep -i 'frame' || true
-            unzip -l /tmp/enc/classes.jar 2>/dev/null | grep -i 'frame' || true
+            javap -cp "$CP" \
+              com.pedro.encoder.input.sources.video.VideoSource \
+              com.pedro.encoder.input.sources.video.ScreenSource \
+              com.pedro.library.view.GlInterface \
+              com.pedro.library.view.GlStreamInterface \
+              com.pedro.encoder.utils.ViewPort \
+              com.pedro.encoder.utils.gl.AspectRatioMode \
+              com.pedro.encoder.input.gl.render.filters.CropFilterRender 2>&1 \
+              | grep -iE 'class |interface |enum |create|start|size|rotation|aspect|viewport|filter|portrait|orientation|crop|width|height|surface' || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
