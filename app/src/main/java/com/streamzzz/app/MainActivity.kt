@@ -1,7 +1,7 @@
 package com.streamzzz.app
 
 import android.Manifest
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -11,6 +11,7 @@ import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
@@ -26,29 +27,34 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowManager
-import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import kotlin.math.min
 
 class MainActivity : ComponentActivity() {
 
     // Colours
-    private val BG = 0xFF0B0A0F.toInt()
-    private val CARD = 0xFF16131C.toInt()
-    private val DIV = 0xFF272230.toInt()
-    private val TEXT = 0xFFF1EBF4.toInt()
-    private val MUTED = 0xFF9A90A5.toInt()
+    private val BG1 = 0xFF0E0A15.toInt()
+    private val BG2 = 0xFF050407.toInt()
+    private val SURFACE = 0xFF14101B.toInt()
+    private val BORDER = 0xFF251F2E.toInt()
+    private val FIELD = 0xFF1D1726.toInt()
+    private val TINT = 0xFF2A1626.toInt()
+    private val TEXT = 0xFFF4EEF7.toInt()
+    private val SOFT = 0xFFCFC6D6.toInt()
+    private val MUTED = 0xFF8E8499.toInt()
     private val ACCENT = 0xFFFF4FA3.toInt()
     private val ACCENT2 = 0xFFFF86C2.toInt()
     private val LIVE = 0xFFFF3B6B.toInt()
@@ -58,7 +64,7 @@ class MainActivity : ComponentActivity() {
     private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
 
     // Options
-    private val methodNames = listOf("YouTube account (no stream key)", "Stream key")
+    private val methodNames = listOf("YouTube account", "Stream key")
     private val qualities = listOf(360, 480, 720, 1080, 1440)
     private val fpsOptions = listOf(30, 60, 90, 120, 144)
     private val orientationNames = listOf("Landscape", "Portrait", "Auto")
@@ -74,9 +80,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var scroll: ScrollView
     private lateinit var content: LinearLayout
     private lateinit var statusLine: TextView
-    private lateinit var goBtn: Button
+    private lateinit var goBtn: TextView
     private lateinit var chipText: TextView
     private lateinit var chipDot: View
+    private lateinit var heroTitle: TextView
+    private lateinit var heroSub: TextView
     private var connecting = false
     private var resumed = false
     private var pollInFlight = false
@@ -106,8 +114,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = getSharedPreferences("streamzzz", MODE_PRIVATE)
-        window.statusBarColor = BG
-        window.navigationBarColor = BG
+        window.statusBarColor = BG1
+        window.navigationBarColor = BG2
         setContentView(buildRoot())
         rebuild()
     }
@@ -139,13 +147,13 @@ class MainActivity : ComponentActivity() {
     private fun buildRoot(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG)
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(BG1, BG2))
         }
 
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(18), dp(20), dp(8))
+            setPadding(dp(20), dp(18), dp(20), dp(6))
         }
         header.addView(
             TextView(this).apply {
@@ -153,9 +161,9 @@ class MainActivity : ComponentActivity() {
                 setTextColor(Color.BLACK)
                 textSize = 16f
                 gravity = Gravity.CENTER
-                background = rounded(Color.WHITE, 10)
+                background = rounded(Color.WHITE, 11)
             },
-            LinearLayout.LayoutParams(dp(36), dp(36))
+            LinearLayout.LayoutParams(dp(38), dp(38))
         )
         header.addView(
             TextView(this).apply {
@@ -181,7 +189,11 @@ class MainActivity : ComponentActivity() {
         val chip = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(0xFF1D1824.toInt(), 16)
+            background = GradientDrawable().apply {
+                setColor(SURFACE)
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), BORDER)
+            }
             setPadding(dp(12), dp(7), dp(14), dp(7))
         }
         chip.addView(chipDot, LinearLayout.LayoutParams(dp(8), dp(8)))
@@ -192,33 +204,37 @@ class MainActivity : ComponentActivity() {
         scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
         content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(0), dp(16), dp(20))
+            setPadding(dp(16), 0, dp(16), dp(20))
         }
         scroll.addView(content, ViewGroup.LayoutParams(MATCH, WRAP))
         root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
-        val bar = LinearLayout(this).apply {
+        val r = dp(26).toFloat()
+        val dock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(BG)
-            setPadding(dp(16), dp(8), dp(16), dp(14))
+            background = GradientDrawable().apply {
+                setColor(0xFF0F0C14.toInt())
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setStroke(dp(1), BORDER)
+            }
+            setPadding(dp(18), dp(12), dp(18), dp(16))
         }
         statusLine = TextView(this).apply {
             setTextColor(MUTED)
             textSize = 13f
             gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(8))
+            setPadding(0, 0, 0, dp(10))
         }
-        goBtn = Button(this).apply {
-            isAllCaps = false
+        goBtn = TextView(this).apply {
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
-            stateListAnimator = null
+            gravity = Gravity.CENTER
             setOnClickListener { onStartClicked() }
         }
-        bar.addView(statusLine, LinearLayout.LayoutParams(MATCH, WRAP))
-        bar.addView(goBtn, LinearLayout.LayoutParams(MATCH, dp(56)))
-        root.addView(bar)
+        dock.addView(statusLine, LinearLayout.LayoutParams(MATCH, WRAP))
+        dock.addView(goBtn, LinearLayout.LayoutParams(MATCH, dp(56)))
+        root.addView(dock)
         return root
     }
 
@@ -236,57 +252,58 @@ class MainActivity : ComponentActivity() {
         val q = prefs.getInt("q", 2)
         val f = prefs.getInt("fps", 1)
 
-        section("Go live")
+        hero()
+
+        section("GO LIVE")
         card(
-            row("Go live with", null, methodNames[prefs.getInt("method", 0)]) {
+            row("\uD83D\uDCE1", "Go live with", null, methodNames[prefs.getInt("method", 0)]) {
                 choose("Go live with", methodNames, prefs.getInt("method", 0)) { putInt("method", it) }
             }
         )
 
         if (account) {
-            section("YouTube account")
+            section("YOUTUBE ACCOUNT")
             val rows = ArrayList<View>()
             if (connected) {
                 val name = prefs.getString("yt_channel", "") ?: ""
-                rows.add(row("Channel", "Connected", name.ifEmpty { "YouTube" }))
-                rows.add(row("Stream title", null, prefs.getString("title", "Free Fire Live")) {
-                    textDialog("Stream title", "Title", prefs.getString("title", "") ?: "", false, false) {
+                rows.add(row("\uD83D\uDCFA", "Channel", "Connected", name.ifEmpty { "YouTube" }))
+                rows.add(row("\u270F\uFE0F", "Stream title", null, prefs.getString("title", "Free Fire Live")) {
+                    textSheet("Stream title", "Title", prefs.getString("title", "") ?: "", false, false) {
                         putString("title", it)
                     }
                 })
-                rows.add(row("Description", null, shorten(prefs.getString("desc", "") ?: "", "None")) {
-                    textDialog("Description", "Description", prefs.getString("desc", "") ?: "", false, false) {
+                rows.add(row("\uD83D\uDCDD", "Description", null, shorten(prefs.getString("desc", "") ?: "", "None")) {
+                    textSheet("Description", "Description", prefs.getString("desc", "") ?: "", false, false) {
                         putString("desc", it)
                     }
                 })
-                rows.add(row("Privacy", null, privacyNames[prefs.getInt("privacy", 0)]) {
+                rows.add(row("\uD83D\uDD12", "Privacy", null, privacyNames[prefs.getInt("privacy", 0)]) {
                     choose("Privacy", privacyNames, prefs.getInt("privacy", 0)) { putInt("privacy", it) }
                 })
-                rows.add(row("Disconnect YouTube", "Sign out of this channel", null, LIVE) {
-                    AlertDialog.Builder(this)
-                        .setTitle("Disconnect YouTube?")
-                        .setPositiveButton("Disconnect") { _, _ ->
-                            YouTubeApi.disconnect(prefs)
-                            rebuild()
-                            setStatusText("YouTube disconnected.")
-                        }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+                rows.add(row("\uD83D\uDEAA", "Disconnect YouTube", "Sign out of this channel", null, LIVE) {
+                    confirmSheet("Disconnect YouTube?", "You can connect again any time.", "Disconnect") {
+                        YouTubeApi.disconnect(prefs)
+                        rebuild()
+                        setStatusText("YouTube disconnected.")
+                    }
                 })
             } else {
-                rows.add(row("Google client ID", null, if ((prefs.getString("g_id", "") ?: "").isEmpty()) "Not set" else "Set") {
-                    textDialog("Google client ID", "Client ID", prefs.getString("g_id", "") ?: "", false, false) {
+                val idSet = (prefs.getString("g_id", "") ?: "").isNotEmpty()
+                val secretSet = (prefs.getString("g_secret", "") ?: "").isNotEmpty()
+                rows.add(row("\uD83C\uDD94", "Google client ID", null, if (idSet) "Set" else "Not set") {
+                    textSheet("Google client ID", "Client ID", prefs.getString("g_id", "") ?: "", false, false) {
                         putString("g_id", it)
                     }
                 })
-                rows.add(row("Google client secret", null, if ((prefs.getString("g_secret", "") ?: "").isEmpty()) "Not set" else "Set") {
-                    textDialog("Google client secret", "Client secret", prefs.getString("g_secret", "") ?: "", true, false) {
+                rows.add(row("\uD83D\uDD11", "Google client secret", null, if (secretSet) "Set" else "Not set") {
+                    textSheet("Google client secret", "Client secret", prefs.getString("g_secret", "") ?: "", true, false) {
                         putString("g_secret", it)
                     }
                 })
                 if (hasPendingCode()) rows.add(codeRow())
                 rows.add(
                     row(
+                        "\uD83D\uDD17",
                         if (connecting) "Waiting for Google..." else "Connect YouTube",
                         "Sign in with a short code. Your password never enters this app.",
                         null, ACCENT
@@ -295,44 +312,44 @@ class MainActivity : ComponentActivity() {
             }
             card(*rows.toTypedArray())
             if (!connected) {
-                note("Create an OAuth client of type TVs and Limited Input devices in Google Cloud Console, then paste its ID and secret above.")
+                note("Create an OAuth client of type TVs and Limited Input devices in Google Cloud Console, then set its ID and secret above.")
             }
         } else {
-            section("Stream key")
+            section("STREAM KEY")
             card(
-                row("Stream URL", null, shorten(prefs.getString("url", defaultUrl) ?: defaultUrl, defaultUrl)) {
-                    textDialog("Stream URL", defaultUrl, prefs.getString("url", defaultUrl) ?: "", false, false) {
+                row("\uD83C\uDF10", "Stream URL", null, shorten(prefs.getString("url", defaultUrl) ?: defaultUrl, defaultUrl)) {
+                    textSheet("Stream URL", defaultUrl, prefs.getString("url", defaultUrl) ?: "", false, false) {
                         putString("url", it)
                     }
                 },
                 row(
-                    "Stream key", "Copy it from YouTube Studio, Go live, Stream",
+                    "\uD83D\uDD11", "Stream key", "From YouTube Studio, Go live, Stream",
                     if ((prefs.getString("key", "") ?: "").isEmpty()) "Not set" else "\u2022\u2022\u2022\u2022\u2022\u2022"
                 ) {
-                    textDialog("Stream key", "Stream key", prefs.getString("key", "") ?: "", true, false) {
+                    textSheet("Stream key", "Stream key", prefs.getString("key", "") ?: "", true, false) {
                         putString("key", it)
                     }
                 }
             )
         }
 
-        section("Video")
+        section("VIDEO")
         card(
-            row("Resolution", null, "${qualities[q]}p") {
+            row("\uD83D\uDDA5\uFE0F", "Resolution", null, "${qualities[q]}p") {
                 choose("Resolution", qualities.map { "${it}p" }, q) { putInt("q", it) }
             },
             row(
-                "Frame rate",
-                "YouTube usually plays live streams at up to 60 fps. Real fps is also limited by your screen refresh rate.",
+                "\uD83C\uDF9E\uFE0F", "Frame rate",
+                "YouTube usually plays live at up to 60 fps. Your screen refresh rate also limits it.",
                 "${fpsOptions[f]} fps"
             ) {
                 choose("Frame rate", fpsOptions.map { "$it fps" }, f) { putInt("fps", it) }
             },
-            row("Bitrate", "Auto lowers it by itself if your internet slows down.", bitrateLabel()) {
+            row("\uD83D\uDCF6", "Bitrate", "Auto lowers it by itself if your internet slows down", bitrateLabel()) {
                 chooseBitrate()
             },
             row(
-                "Stream orientation", "Only the live video changes. The app stays as it is.",
+                "\uD83D\uDD04", "Stream orientation", "Only the live video changes, not the app",
                 orientationNames[prefs.getInt("orientation", 0)]
             ) {
                 choose("Stream orientation", orientationNames, prefs.getInt("orientation", 0)) {
@@ -341,40 +358,44 @@ class MainActivity : ComponentActivity() {
             }
         )
 
-        section("Audio")
+        section("AUDIO")
         card(
-            row("Audio source", null, audioNames[prefs.getInt("audio", 0)]) {
+            row("\uD83C\uDFA7", "Audio source", null, audioNames[prefs.getInt("audio", 0)]) {
                 choose("Audio source", audioNames, prefs.getInt("audio", 0)) { putInt("audio", it) }
             },
-            row("Voice changer", "Only changes your mic voice, not the game sound", voiceNames[prefs.getInt("voice", 0)]) {
+            row("\uD83C\uDFA4", "Voice changer", "Only changes your mic, not the game sound", voiceNames[prefs.getInt("voice", 0)]) {
                 choose("Voice changer", voiceNames, prefs.getInt("voice", 0)) {
                     VoiceState.preset = it
                     putInt("voice", it)
                 }
             },
-            row("Mic volume", null, "${prefs.getInt("vol_mic", 100)}%") { volumeDialog("Mic volume", "vol_mic") },
-            row("Game volume", null, "${prefs.getInt("vol_game", 100)}%") { volumeDialog("Game volume", "vol_game") }
+            row("\uD83C\uDF99\uFE0F", "Mic volume", null, "${prefs.getInt("vol_mic", 100)}%") {
+                volumeSheet("Mic volume", "vol_mic")
+            },
+            row("\uD83C\uDFAE", "Game volume", null, "${prefs.getInt("vol_game", 100)}%") {
+                volumeSheet("Game volume", "vol_game")
+            }
         )
 
-        section("Overlay and performance")
+        section("OVERLAY AND PERFORMANCE")
         card(
             switchRow(
-                "Chat overlay",
-                "A small chat button over your game. Needs the Display over other apps permission.",
+                "\uD83D\uDCAC", "Chat overlay",
+                "A small chat button over your game. Needs Display over other apps.",
                 overlayOn()
             ) { prefs.edit().putInt("overlay", if (it) 0 else 1).apply() },
             row(
-                "Performance mode",
-                "Advanced keeps the CPU and Wi-Fi at full speed. It can make the phone warm.",
+                "\u26A1", "Performance mode",
+                "Advanced keeps CPU and Wi-Fi at full speed. The phone can get warm.",
                 modeNames[prefs.getInt("mode", 0)]
             ) {
                 choose("Performance mode", modeNames, prefs.getInt("mode", 0)) { putInt("mode", it) }
             }
         )
 
-        section("Stability")
+        section("STABILITY")
         card(
-            row("Keep running in background", "Stops Android from closing long streams to save battery", null) {
+            row("\uD83D\uDD0B", "Keep running in background", "Stops Android from closing long streams", null) {
                 try {
                     startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                 } catch (e: Exception) {
@@ -383,6 +404,81 @@ class MainActivity : ComponentActivity() {
             }
         )
         note("Tip: turn on Do Not Disturb before you go live, so notifications do not show on your stream.")
+    }
+
+    private fun hero() {
+        val q = prefs.getInt("q", 2)
+        val f = prefs.getInt("fps", 1)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(0xFF2B1431.toInt(), 0xFF150F1D.toInt())
+            ).apply {
+                cornerRadius = dp(26).toFloat()
+                setStroke(dp(1), 0x55FF4FA3)
+            }
+            setPadding(dp(20), dp(18), dp(20), dp(16))
+        }
+        heroTitle = TextView(this).apply {
+            textSize = 22f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(TEXT)
+        }
+        heroSub = TextView(this).apply {
+            textSize = 13f
+            setTextColor(MUTED)
+            setPadding(0, dp(2), 0, dp(14))
+        }
+        box.addView(heroTitle)
+        box.addView(heroSub)
+
+        val audioShort = listOf("Mic + Game", "Game only", "Mic only")[prefs.getInt("audio", 0)]
+        val voice = prefs.getInt("voice", 0)
+        val items = ArrayList<String>()
+        items.add("${qualities[q]}p")
+        items.add("${fpsOptions[f]} fps")
+        items.add(if (autoBitrate()) "Auto bitrate" else bitrateLabel())
+        items.add(if (voice == 0) audioShort else audioShort + " \u2022 " + voiceNames[voice])
+        val chips = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        items.forEach {
+            chips.addView(pill(it), LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = dp(8) })
+        }
+        val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        hs.addView(chips)
+        box.addView(hs)
+
+        content.addView(box, LinearLayout.LayoutParams(MATCH, WRAP).apply { topMargin = dp(6) })
+        updateHero()
+    }
+
+    private fun pill(text: String) = TextView(this).apply {
+        this.text = text
+        setTextColor(0xFFE9DFF0.toInt())
+        textSize = 12f
+        background = rounded(0xFF2A2036.toInt(), 14)
+        setPadding(dp(12), dp(6), dp(12), dp(6))
+    }
+
+    private fun updateHero() {
+        if (!::heroTitle.isInitialized) return
+        val live = StreamService.live
+        val active = StreamService.active
+        heroTitle.text = when {
+            live -> "You are live"
+            active -> "Going live..."
+            else -> "Ready to go live"
+        }
+        heroSub.text = if (accountMode()) {
+            if (YouTubeApi.isConnected(prefs)) {
+                val n = prefs.getString("yt_channel", "") ?: ""
+                if (n.isEmpty()) "Streaming to your YouTube channel" else "Streaming to $n"
+            } else {
+                "Connect YouTube below to stream without a key"
+            }
+        } else {
+            "Using your stream key"
+        }
     }
 
     private fun render() {
@@ -400,12 +496,13 @@ class MainActivity : ComponentActivity() {
                 else -> MUTED
             }
         )
+        updateHero()
         if (active || StreamService.statusText != "Ready") {
             statusLine.text = StreamService.statusText
             statusLine.setTextColor(if (live) ACCENT else MUTED)
         }
-        goBtn.text = if (active) "Stop stream" else "Go live"
-        goBtn.background = if (active) gradient(LIVE, 0xFFFF7A8C.toInt()) else gradient(ACCENT, ACCENT2)
+        goBtn.text = if (active) "\u25A0   Stop stream" else "\u25B6\uFE0E   Go live"
+        goBtn.background = if (active) gradient(LIVE, 0xFFFF7A8C.toInt(), 28) else gradient(ACCENT, ACCENT2, 28)
     }
 
     private fun setStatusText(text: String) {
@@ -431,7 +528,7 @@ class MainActivity : ComponentActivity() {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(18), dp(16), dp(18), dp(16))
+            setPadding(dp(18), dp(18), dp(18), dp(18))
         }
         box.addView(TextView(this).apply {
             text = prefs.getString("dc_user", "") ?: ""
@@ -734,16 +831,100 @@ class MainActivity : ComponentActivity() {
         return if (landscape) Pair(longOut, quality) else Pair(quality, longOut)
     }
 
-    // ------------------------------------------------------------ dialogs
+    // ------------------------------------------------------------ sheets
+
+    private fun sheet(keyboard: Boolean, build: (LinearLayout, Dialog) -> Unit) {
+        val d = Dialog(this)
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        val r = dp(28).toFloat()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(0xFF15111C.toInt())
+                cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                setStroke(dp(1), BORDER)
+            }
+            setPadding(dp(20), dp(10), dp(20), dp(24))
+        }
+        box.addView(
+            View(this).apply { background = rounded(0xFF3A3342.toInt(), 3) },
+            LinearLayout.LayoutParams(dp(40), dp(4)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
+                bottomMargin = dp(14)
+            }
+        )
+        build(box, d)
+        d.setContentView(box)
+        d.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            setLayout(min(resources.displayMetrics.widthPixels, dp(520)), WRAP)
+            setGravity(Gravity.BOTTOM)
+            setDimAmount(0.65f)
+            setWindowAnimations(android.R.style.Animation_InputMethod)
+            setSoftInputMode(
+                if (keyboard) {
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                        WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+                } else {
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                }
+            )
+        }
+        d.show()
+    }
+
+    private fun sheetTitle(text: String) = TextView(this).apply {
+        this.text = text
+        setTextColor(TEXT)
+        textSize = 20f
+        typeface = Typeface.DEFAULT_BOLD
+        setPadding(dp(4), 0, 0, dp(12))
+    }
+
+    private fun pillButton(text: String, filled: Boolean, color: Int = ACCENT, onClick: () -> Unit) =
+        TextView(this).apply {
+            this.text = text
+            textSize = 15f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(if (filled) Color.WHITE else SOFT)
+            background = if (filled) gradient(color, ACCENT2.takeIf { color == ACCENT } ?: color, 22) else rounded(FIELD, 22)
+            setPadding(dp(24), dp(12), dp(24), dp(12))
+            setOnClickListener { onClick() }
+        }
 
     private fun choose(title: String, options: List<String>, selected: Int, onPick: (Int) -> Unit) {
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setSingleChoiceItems(options.toTypedArray(), selected) { d, which ->
-                d.dismiss()
-                onPick(which)
+        sheet(false) { box, d ->
+            box.addView(sheetTitle(title))
+            options.forEachIndexed { i, label ->
+                val on = i == selected
+                val r = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(14), dp(14), dp(14), dp(14))
+                }
+                if (on) r.background = rounded(0x22FF4FA3, 16) else r.makeSelectable()
+                r.addView(
+                    TextView(this).apply {
+                        text = label
+                        setTextColor(if (on) TEXT else SOFT)
+                        textSize = 16f
+                        typeface = if (on) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                    },
+                    LinearLayout.LayoutParams(0, WRAP, 1f)
+                )
+                r.addView(TextView(this).apply {
+                    text = if (on) "\u25CF" else "\u25CB"
+                    setTextColor(if (on) ACCENT else 0xFF5A5164.toInt())
+                    textSize = 18f
+                })
+                r.setOnClickListener {
+                    d.dismiss()
+                    onPick(i)
+                }
+                box.addView(r, LinearLayout.LayoutParams(MATCH, WRAP).apply { bottomMargin = dp(4) })
             }
-            .show()
+        }
     }
 
     private fun chooseBitrate() {
@@ -754,7 +935,7 @@ class MainActivity : ComponentActivity() {
                 val q = qualities[prefs.getInt("q", 2)]
                 val fps = fpsOptions[prefs.getInt("fps", 1)]
                 val start = (prefs.getString("kbps", "") ?: "").ifEmpty { autoKbps(q, fps).toString() }
-                textDialog("Custom bitrate (kbps)", "For example 3000", start, false, true) { v ->
+                textSheet("Custom bitrate (kbps)", "For example 3000", start, false, true) { v ->
                     val n = v.toIntOrNull()
                     if (n == null || n < 300) {
                         toast("Bitrate must be at least 300 kbps.")
@@ -767,79 +948,126 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun textDialog(
+    private fun textSheet(
         title: String, hint: String, current: String,
         secret: Boolean, numeric: Boolean, onSave: (String) -> Unit
     ) {
-        val et = EditText(this).apply {
-            setText(current)
-            this.hint = hint
-            setSingleLine(true)
-            inputType = when {
-                numeric -> InputType.TYPE_CLASS_NUMBER
-                secret -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                else -> InputType.TYPE_CLASS_TEXT
+        sheet(true) { box, d ->
+            box.addView(sheetTitle(title))
+            val et = EditText(this).apply {
+                setText(current)
+                this.hint = hint
+                setSingleLine(true)
+                inputType = when {
+                    numeric -> InputType.TYPE_CLASS_NUMBER
+                    secret -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    else -> InputType.TYPE_CLASS_TEXT
+                }
+                setTextColor(TEXT)
+                setHintTextColor(MUTED)
+                textSize = 16f
+                background = rounded(FIELD, 16)
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                setSelection(text.length)
             }
-            setSelection(text.length)
+            box.addView(et, LinearLayout.LayoutParams(MATCH, WRAP))
+            val buttons = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPadding(0, dp(16), 0, 0)
+            }
+            buttons.addView(pillButton("Cancel", false) { d.dismiss() })
+            buttons.addView(
+                pillButton("Save", true) {
+                    d.dismiss()
+                    onSave(et.text.toString().trim())
+                },
+                LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(10) }
+            )
+            box.addView(buttons)
+            et.requestFocus()
         }
-        val box = FrameLayout(this).apply {
-            setPadding(dp(22), dp(8), dp(22), 0)
-            addView(et)
-        }
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(box)
-            .setPositiveButton("Save") { _, _ -> onSave(et.text.toString().trim()) }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
-    private fun volumeDialog(title: String, key: String) {
-        val cur = prefs.getInt(key, 100)
-        val value = TextView(this).apply {
-            text = "$cur%"
-            setTextColor(ACCENT)
-            textSize = 24f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-        }
-        val bar = SeekBar(this).apply {
-            max = 200
-            progress = cur
-            progressTintList = ColorStateList.valueOf(ACCENT)
-            thumbTintList = ColorStateList.valueOf(ACCENT)
-        }
-        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                value.text = "$p%"
+    private fun confirmSheet(title: String, message: String, action: String, onConfirm: () -> Unit) {
+        sheet(false) { box, d ->
+            box.addView(sheetTitle(title))
+            box.addView(TextView(this).apply {
+                text = message
+                setTextColor(MUTED)
+                textSize = 14f
+                setPadding(dp(4), 0, 0, dp(8))
+            })
+            val buttons = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPadding(0, dp(12), 0, 0)
             }
+            buttons.addView(pillButton("Cancel", false) { d.dismiss() })
+            buttons.addView(
+                pillButton(action, true, LIVE) {
+                    d.dismiss()
+                    onConfirm()
+                },
+                LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(10) }
+            )
+            box.addView(buttons)
+        }
+    }
 
-            override fun onStartTrackingTouch(sb: SeekBar?) {}
-            override fun onStopTrackingTouch(sb: SeekBar?) {}
-        })
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(12), dp(22), 0)
-            addView(value)
-            addView(bar, LinearLayout.LayoutParams(MATCH, WRAP))
-            addView(TextView(this@MainActivity).apply {
+    private fun volumeSheet(title: String, key: String) {
+        sheet(false) { box, d ->
+            val cur = prefs.getInt(key, 100)
+            box.addView(sheetTitle(title))
+            val value = TextView(this).apply {
+                text = "$cur%"
+                setTextColor(ACCENT)
+                textSize = 30f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+            }
+            val bar = SeekBar(this).apply {
+                max = 200
+                progress = cur
+                progressTintList = ColorStateList.valueOf(ACCENT)
+                thumbTintList = ColorStateList.valueOf(ACCENT)
+            }
+            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    value.text = "$p%"
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+            box.addView(value, LinearLayout.LayoutParams(MATCH, WRAP))
+            box.addView(bar, LinearLayout.LayoutParams(MATCH, WRAP).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(8)
+            })
+            box.addView(TextView(this).apply {
                 text = "100% is normal. Up to 200% makes it louder."
                 setTextColor(MUTED)
                 textSize = 12f
                 gravity = Gravity.CENTER
-                setPadding(0, dp(8), 0, 0)
             })
-        }
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(box)
-            .setPositiveButton("Save") { _, _ ->
-                val p = bar.progress
-                if (key == "vol_mic") VoiceState.micGain = p / 100f else VoiceState.gameGain = p / 100f
-                putInt(key, p)
+            val buttons = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.END
+                setPadding(0, dp(16), 0, 0)
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            buttons.addView(pillButton("Cancel", false) { d.dismiss() })
+            buttons.addView(
+                pillButton("Save", true) {
+                    d.dismiss()
+                    val p = bar.progress
+                    if (key == "vol_mic") VoiceState.micGain = p / 100f else VoiceState.gameGain = p / 100f
+                    putInt(key, p)
+                },
+                LinearLayout.LayoutParams(WRAP, WRAP).apply { leftMargin = dp(10) }
+            )
+            box.addView(buttons)
+        }
     }
 
     // ------------------------------------------------------- view builders
@@ -851,9 +1079,9 @@ class MainActivity : ComponentActivity() {
         cornerRadius = dp(radiusDp).toFloat()
     }
 
-    private fun gradient(a: Int, b: Int) =
+    private fun gradient(a: Int, b: Int, radiusDp: Int) =
         GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(a, b)).apply {
-            cornerRadius = dp(28).toFloat()
+            cornerRadius = dp(radiusDp).toFloat()
         }
 
     private fun View.makeSelectable() {
@@ -866,9 +1094,10 @@ class MainActivity : ComponentActivity() {
         content.addView(TextView(this).apply {
             this.text = text
             setTextColor(ACCENT)
-            textSize = 14f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(6), dp(20), 0, dp(8))
+            letterSpacing = 0.14f
+            setPadding(dp(8), dp(22), 0, dp(8))
         })
     }
 
@@ -884,15 +1113,19 @@ class MainActivity : ComponentActivity() {
     private fun card(vararg rows: View) {
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(CARD, 22)
+            background = GradientDrawable().apply {
+                setColor(SURFACE)
+                cornerRadius = dp(24).toFloat()
+                setStroke(dp(1), BORDER)
+            }
         }
         rows.forEachIndexed { i, r ->
             if (i > 0) {
                 box.addView(
-                    View(this).apply { setBackgroundColor(DIV) },
+                    View(this).apply { setBackgroundColor(BORDER) },
                     LinearLayout.LayoutParams(MATCH, 1).apply {
-                        leftMargin = dp(18)
-                        rightMargin = dp(18)
+                        leftMargin = dp(70)
+                        rightMargin = dp(16)
                     }
                 )
             }
@@ -902,22 +1135,35 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun row(
+        icon: String,
         title: String,
         subtitle: String? = null,
         value: String? = null,
         titleColor: Int = TEXT,
         onClick: (() -> Unit)? = null
-    ): View {
+    ): LinearLayout {
         val r = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(14))
+            setPadding(dp(14), dp(12), dp(16), dp(12))
         }
         if (onClick != null) {
             r.makeSelectable()
             r.setOnClickListener { onClick() }
         }
-        val left = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        r.addView(
+            TextView(this).apply {
+                text = icon
+                textSize = 17f
+                gravity = Gravity.CENTER
+                background = rounded(TINT, 13)
+            },
+            LinearLayout.LayoutParams(dp(42), dp(42))
+        )
+        val left = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), 0, dp(8), 0)
+        }
         left.addView(TextView(this).apply {
             text = title
             setTextColor(titleColor)
@@ -936,29 +1182,51 @@ class MainActivity : ComponentActivity() {
             r.addView(TextView(this).apply {
                 text = value
                 setTextColor(ACCENT)
-                textSize = 15f
+                textSize = 14f
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                maxWidth = dp(160)
+                maxWidth = dp(150)
                 gravity = Gravity.END
-                setPadding(dp(12), 0, 0, 0)
             })
         }
         return r
     }
 
-    private fun switchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit): View {
-        val r = row(title, subtitle, null) as LinearLayout
-        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-        val sw = Switch(this).apply {
-            isChecked = checked
-            thumbTintList = ColorStateList(states, intArrayOf(ACCENT, 0xFFB8B0C0.toInt()))
-            trackTintList = ColorStateList(states, intArrayOf(0x66FF4FA3, 0x553A3344))
-            setOnCheckedChangeListener { _, c -> onChange(c) }
+    private fun switchRow(
+        icon: String, title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit
+    ): View {
+        val w = dp(48)
+        val h = dp(28)
+        val pad = dp(3)
+        var on = checked
+        val thumb = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.WHITE)
+            }
         }
-        r.addView(sw)
-        r.makeSelectable()
-        r.setOnClickListener { sw.toggle() }
+        val track = FrameLayout(this)
+        track.addView(
+            thumb,
+            FrameLayout.LayoutParams(h - 2 * pad, h - 2 * pad).apply {
+                topMargin = pad
+                leftMargin = pad
+            }
+        )
+
+        fun paint(animate: Boolean) {
+            track.background = rounded(if (on) ACCENT else 0xFF3A3344.toInt(), 14)
+            val x = if (on) (w - h).toFloat() else 0f
+            if (animate) thumb.animate().translationX(x).setDuration(160).start() else thumb.translationX = x
+        }
+        paint(false)
+
+        val r = row(icon, title, subtitle, null) {
+            on = !on
+            paint(true)
+            onChange(on)
+        }
+        r.addView(track, LinearLayout.LayoutParams(w, h))
         return r
     }
 }
