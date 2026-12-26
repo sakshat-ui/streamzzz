@@ -253,7 +253,7 @@ class MainActivity : ComponentActivity() {
         val f = prefs.getInt("fps", 1)
 
         hero()
-
+        CropEditor.addCard(this, content, prefs) { rebuild() }
         section("GO LIVE")
         card(
             row("\uD83D\uDCE1", "Go live with", null, methodNames[prefs.getInt("method", 0)]) {
